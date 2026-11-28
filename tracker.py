@@ -249,13 +249,15 @@ def init_db():
         if 'journal_id' not in drama_columns:
             db.execute('ALTER TABLE dramas ADD COLUMN journal_id INTEGER REFERENCES journals(id) ON DELETE SET NULL')
             drama_columns.add('journal_id')
-        teal = db.execute("SELECT id FROM journals WHERE name='Teal' AND year=2026").fetchone()
-        pink = db.execute("SELECT id FROM journals WHERE name='Pink' AND year=2025").fetchone()
-        cutoff = db.execute("SELECT min(id) AS id FROM dramas WHERE lower(title) LIKE '%blossom%through%cloud%'").fetchone()['id']
-        if teal and cutoff:
-            db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL AND id>=?',(teal['id'],cutoff))
-        if pink:
-            db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL',(pink['id'],))
+        if not db.execute("SELECT key FROM schema_meta WHERE key='journals_backfilled'").fetchone():
+            teal = db.execute("SELECT id FROM journals WHERE name='Teal' AND year=2026").fetchone()
+            pink = db.execute("SELECT id FROM journals WHERE name='Pink' AND year=2025").fetchone()
+            cutoff = db.execute("SELECT min(id) AS id FROM dramas WHERE lower(title) LIKE '%blossom%through%cloud%'").fetchone()['id']
+            if teal and cutoff:
+                db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL AND id>=?',(teal['id'],cutoff))
+            if pink:
+                db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL',(pink['id'],))
+            db.execute("INSERT INTO schema_meta(key,value) VALUES('journals_backfilled','1')")
         if not db.execute("SELECT key FROM schema_meta WHERE key='cast_migrated'").fetchone():
             for drama in db.execute('SELECT * FROM dramas ORDER BY id'):
                 for index in range(1,5):
@@ -755,7 +757,7 @@ class Handler(BaseHTTPRequestHandler):
                     assignments=','.join(f'{field}=?' for field in watch_dates)
                     db.execute(f"UPDATE dramas SET {assignments},updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(*watch_dates.values(),did))
                 if dropped_value is not None:
-                    db.execute("UPDATE dramas SET dropped=?,dropped_at=CASE WHEN ?=1 THEN strftime('%Y-%m-%d %H:%M:%f','now') ELSE NULL END,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(dropped_value,dropped_value,did))
+                    db.execute("UPDATE dramas SET dropped=?,dropped_at=CASE WHEN ?=1 THEN strftime('%Y-%m-%d %H:%M:%f','now') ELSE NULL END,journal_id=CASE WHEN ?=1 THEN NULL ELSE journal_id END,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(dropped_value,dropped_value,dropped_value,did))
                 if flag_values:
                     assignments=','.join(f'{field}=?' for field in flag_values)
                     db.execute(f"UPDATE dramas SET {assignments},updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(*flag_values.values(),did))
