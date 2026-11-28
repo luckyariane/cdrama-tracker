@@ -14,7 +14,7 @@ const showCategories = [
   {key:'visuals_rating',emoji:'👁️',label:'Visuals'},
   {key:'angry_rating',emoji:'😡',label:'Frustration'}
 ];
-const genres = ['Fantasy','Historical','Modern','Republican'];
+const genres = ['Fantasy','Historical','Modern','Republican','Non-CDrama'];
 const journalColors = {'Blue':'#4b78a8','Purple':'#8b63b6','Pink':'#d36d9c','Teal':'#2f9d94','Amber':'#d39a45','Red':'#c95f5f','Green':'#669b6f','Slate':'#758397'};
 const genreOptions = current => {
   const value=String(current||'').trim();
