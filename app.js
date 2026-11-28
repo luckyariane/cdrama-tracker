@@ -167,15 +167,17 @@ async function annual(year){
   const activeYear=year&&/^\d{4}$/.test(year)?year:currentYear;
   const yearly=dramas.filter(d=>yearOf(d)===activeYear);
   const completed=yearly.filter(d=>d.show_score!=null),dropped=yearly.filter(d=>d.show_score==null&&d.dropped),ended=completed.concat(dropped);
+  const rankedCompleted=completed.filter(d=>!d.rewatch_of),rankedEnded=ended.filter(d=>!d.rewatch_of);
   const sameYearCount=completed.filter(d=>Number(d.release_year)===Number(activeYear)).length;
   const rewatchCount=completed.filter(d=>d.rewatch).length, groupWatchCount=completed.filter(d=>d.group_watch).length;
   const genreCounts=new Map();
   for(const d of ended) for(const genre of genresOf(d)) genreCounts.set(genre,(genreCounts.get(genre)||0)+1);
   const genreRows=[...genreCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
-  const {actors,actresses,extraActors,extraActresses}=rankedCast(ended);
-  const topRated=completed.filter(d=>Number(d.show_score)>=9&&Number(d.release_year)===Number(activeYear)).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
+  const {actors,actresses,extraActors,extraActresses}=rankedCast(rankedEnded);
+  const topRated=rankedCompleted.filter(d=>Number(d.show_score)>=9&&Number(d.release_year)===Number(activeYear)).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
   const bestByGenre=new Map();
-  for(const d of completed.filter(d=>Number(d.release_year)===Number(activeYear))){
+  for(const d of rankedCompleted.filter(d=>Number(d.release_year)===Number(activeYear))){
+    if(genresOf(d).includes('Non-CDrama'))continue;
     const score=Number(d.show_score);
     for(const genre of genresOf(d)){
       const current=bestByGenre.get(genre);
@@ -197,6 +199,7 @@ async function journalStats(id){
   const active=noneMode?{id:'none',label:'None'}:journals.find(j=>String(j.id)===String(id))||journals[0];
   const selected=noneMode?dramas.filter(d=>d.journal_id==null):dramas.filter(d=>d.journal_id===active.id);
   const completed=selected.filter(d=>d.show_score!=null),dropped=selected.filter(d=>d.show_score==null&&d.dropped),watching=selected.filter(d=>d.show_score==null&&!d.dropped);
+  const rankedSelected=selected.filter(d=>!d.rewatch_of);
   const rewatchCount=selected.filter(d=>d.rewatch).length,groupWatchCount=selected.filter(d=>d.group_watch).length;
   const genreCounts=new Map(),yearCounts=new Map();
   for(const d of selected){
@@ -205,14 +208,14 @@ async function journalStats(id){
   }
   const genreRows=[...genreCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
   const yearRows=[...yearCounts.entries()].sort((a,b)=>a[0]==='Undated'?1:b[0]==='Undated'?-1:String(b[0]).localeCompare(String(a[0])));
-  const {actors,actresses,extraActors,extraActresses}=rankedCast(selected,'journal');
+  const {actors,actresses,extraActors,extraActresses}=rankedCast(rankedSelected,'journal');
   const noneWord=noneMode?'without a journal':'in this journal';
   const emptyShows=`No shows ${noneWord} yet.`;
   const emptyRated=noneMode?'No shows without a journal rated 9 or higher.':'No shows in this journal rated 9 or higher.';
   const emptyAdd=noneMode?'Choose None in Edit show to remove a show from a journal.':'Choose this journal in Edit show to add a show here.';
   const activeChip=noneMode?'<span class="journal-chip" title="No journal">None</span>':journalChip(active);
   const journalSelectOptions=`<option value="none" ${noneMode?'selected':''}>None</option>${journals.map(j=>`<option value="${j.id}" ${!noneMode&&j.id===active.id?'selected':''}>${esc(j.label)}</option>`).join('')}`;
-  const topRated=completed.filter(d=>Number(d.show_score)>=9).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
+  const topRated=rankedSelected.filter(d=>Number(d.show_score)>=9).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
   const showLine=d=>`<div class="annual-show"><a href="#drama/${d.id}/summary">${esc(d.title)}</a><span>${d.show_score!=null?`${Number(d.show_score).toFixed(1)} / 10`:d.dropped?'Dropped':`EP ${d.episode}/${d.episode_count??'?'}`}</span></div>`;
   const stat=(value,label,index)=>{const t=themes[index%themes.length];return `<div class="annual-stat" style="--accent:${t.accent};--theme-soft:${t.soft};--theme-ink:${t.ink}"><div class="card-accent"></div><strong>${value}</strong><span>${label}</span></div>`;};
   app.innerHTML=`<a class="back-link" href="#">← &nbsp;Back to my dramas</a><section class="annual-head"><div><div class="eyebrow">YOUR PHYSICAL JOURNALS</div><h1>${esc(active.label)}</h1><p>${selected.length} ${selected.length===1?'show':'shows'} ${noneMode?'without a journal':'recorded in this journal'}.</p></div><label class="annual-year-label">JOURNAL ${activeChip}<select id="journal-select" class="annual-year-select">${journalSelectOptions}</select></label></section><div class="annual-stats">${stat(completed.length,'completed shows',4)}${stat(watching.length,'currently watching',6)}${stat(dropped.length,'dropped shows',5)}${stat(rewatchCount,'rewatched shows',7)}${stat(groupWatchCount,'group watches',1)}</div><div class="annual-grid">${statPanel('Shows by genre',genreRows.length?`<div class="annual-rows">${genreRows.map(([genre,count])=>`<div class="annual-row"><span>${esc(genre)}</span><strong>${count}</strong></div>`).join('')}</div>`:`<div class="empty">${emptyShows}</div>`,0)}${statPanel('Top 5 actors',castRankRows(actors,extraActors)||`<div class="empty">Mark male cast names ${noneWord} to see this list.</div>`,1)}${statPanel('Top 5 actresses',castRankRows(actresses,extraActresses)||`<div class="empty">Mark female cast names ${noneWord} to see this list.</div>`,2)}${statPanel('Shows by watch year',yearRows.length?`<div class="annual-rows">${yearRows.map(([year,count])=>`<div class="annual-row"><span>${esc(year)}</span><strong>${count}</strong></div>`).join('')}</div>`:`<div class="empty">${emptyShows}</div>`,4)}${statPanel('Top rated shows · 9+',topRated.length?`<div class="annual-shows">${topRated.map(showLine).join('')}</div>`:`<div class="empty">${emptyRated}</div>`,6,'annual-wide')}${statPanel(noneMode?'Shows without a journal':'Shows in this journal',selected.length?`<div class="annual-shows">${selected.slice().sort(byRecentFinish).map(showLine).join('')}</div>`:`<div class="empty">${emptyAdd}</div>`,3,'annual-wide')}</div>`;
