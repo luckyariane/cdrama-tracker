@@ -39,7 +39,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS dramas (
           id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
           episode INTEGER NOT NULL DEFAULT 0, color_theme INTEGER NOT NULL DEFAULT 0,
-          dropped INTEGER NOT NULL DEFAULT 0,
+          dropped INTEGER NOT NULL DEFAULT 0, dropped_at TEXT,
           episode_count INTEGER CHECK(episode_count BETWEEN 1 AND 9999),
           show_score REAL CHECK(show_score BETWEEN 0 AND 10),
           romance_rating INTEGER NOT NULL DEFAULT 0 CHECK(romance_rating BETWEEN 0 AND 4),
@@ -141,6 +141,8 @@ def init_db():
                 db.execute('UPDATE dramas SET color_theme=? WHERE id=?', (themes[index % THEME_COUNT], drama_id))
         if 'dropped' not in drama_columns:
             db.execute('ALTER TABLE dramas ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0')
+        if 'dropped_at' not in drama_columns:
+            db.execute('ALTER TABLE dramas ADD COLUMN dropped_at TEXT')
         moment_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='moments'").fetchone()['sql']
         if 'BETWEEN 1 AND 4' in moment_sql or 'episode INTEGER NOT NULL' in moment_sql:
             db.execute('DROP INDEX IF EXISTS moments_sort')
@@ -420,9 +422,9 @@ class Handler(BaseHTTPRequestHandler):
                     assignments=','.join(f'{field}=?' for field in watch_dates)
                     db.execute(f"UPDATE dramas SET {assignments},updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(*watch_dates.values(),did))
                 if dropped_value is not None:
-                    db.execute("UPDATE dramas SET dropped=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(dropped_value,did))
+                    db.execute("UPDATE dramas SET dropped=?,dropped_at=CASE WHEN ?=1 THEN strftime('%Y-%m-%d %H:%M:%f','now') ELSE NULL END,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(dropped_value,dropped_value,did))
                 if 'show_score' in data:
-                    db.execute("UPDATE dramas SET show_score=?,dropped=0,completed_at=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(completed_at,strftime('%Y-%m-%d %H:%M:%f','now')) END,watch_end_date=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(watch_end_date,date('now')) END,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(score_value,score_value,score_value,did))
+                    db.execute("UPDATE dramas SET show_score=?,dropped=0,dropped_at=NULL,completed_at=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(completed_at,strftime('%Y-%m-%d %H:%M:%f','now')) END,watch_end_date=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(watch_end_date,date('now')) END,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(score_value,score_value,score_value,did))
                 if category_values:
                     assignments=','.join(f'{column}=?' for column in category_values)
                     db.execute(f"UPDATE dramas SET {assignments},updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(*category_values.values(),did))

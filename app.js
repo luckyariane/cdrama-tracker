@@ -59,11 +59,68 @@ async function home(){
   app.classList.remove('detail-view');
   const dramas=await api('/dramas');
   const watching=dramas.filter(d=>d.show_score==null&&!d.dropped), dropped=dramas.filter(d=>d.show_score==null&&d.dropped), completed=dramas.filter(d=>d.show_score!=null);
-  app.innerHTML=`<section class="hero"><div><div class="eyebrow">YOUR WATCHLIST</div><h1>Stories worth staying up for.</h1><p>A little space to remember every twist, turn, and feeling.</p></div><button id="add-drama" class="btn"><span class="plus">＋</span>Add a drama</button></section><div class="statline"><span><strong>${watching.length}</strong> currently watching</span><span class="divider"></span><span><strong>${completed.length}</strong> completed</span><span class="divider"></span><span><strong>${dropped.length}</strong> dropped</span><span class="divider"></span><span><strong>${dramas.reduce((n,d)=>n+d.moment_count,0)}</strong> moments</span></div><div class="section-label">CURRENTLY WATCHING</div><section class="drama-grid">${watching.length?watching.map((d,i)=>dramaCard(d,i,false)).join(''):`<div class="empty-home">No shows currently in progress. Add one to your watchlist. ✳</div>`}<button class="add-card" id="add-card"><span class="add-circle">＋</span><strong>Add another drama</strong><span>Start a new watch journal</span></button></section>${completed.length?`<div class="section-label completed-label">COMPLETED</div><section class="drama-grid">${completed.map((d,i)=>dramaCard(d,i,true)).join('')}</section>`:''}${dropped.length?`<div class="section-label dropped-label">DROPPED</div><section class="drama-grid">${dropped.map((d,i)=>dramaCard(d,i,false)).join('')}</section>`:''}`;
+  app.innerHTML=`<section class="hero"><div><div class="eyebrow">YOUR WATCHLIST</div><h1>Stories worth staying up for.</h1><p>A little space to remember every twist, turn, and feeling.</p></div><div class="hero-actions"><a href="#annual" class="outline-btn">Annual summary</a><button id="add-drama" class="btn"><span class="plus">＋</span>Add a drama</button></div></section><div class="statline"><span><strong>${watching.length}</strong> currently watching</span><span class="divider"></span><span><strong>${completed.length}</strong> completed</span><span class="divider"></span><span><strong>${dropped.length}</strong> dropped</span><span class="divider"></span><span><strong>${dramas.reduce((n,d)=>n+d.moment_count,0)}</strong> moments</span></div><div class="section-label">CURRENTLY WATCHING</div><section class="drama-grid">${watching.length?watching.map((d,i)=>dramaCard(d,i,false)).join(''):`<div class="empty-home">No shows currently in progress. Add one to your watchlist. ✳</div>`}<button class="add-card" id="add-card"><span class="add-circle">＋</span><strong>Add another drama</strong><span>Start a new watch journal</span></button></section>${completed.length?`<div class="section-label completed-label">COMPLETED</div><section class="drama-grid">${completed.map((d,i)=>dramaCard(d,i,true)).join('')}</section>`:''}${dropped.length?`<div class="section-label dropped-label">DROPPED</div><section class="drama-grid">${dropped.map((d,i)=>dramaCard(d,i,false)).join('')}</section>`:''}`;
   document.querySelector('#add-drama').onclick=modal;document.querySelector('#add-card').onclick=modal;
   document.querySelectorAll('.drama-card').forEach(card=>card.onclick=e=>{if(e.target.closest('.external')||e.target.closest('.card-menu-wrap'))return;location.hash=`drama/${card.dataset.id}`});
   document.querySelectorAll('[data-menu]').forEach(button=>button.onclick=e=>{e.stopPropagation();const menu=document.querySelector(`[data-dropdown="${button.dataset.menu}"]`);document.querySelectorAll('.card-dropdown').forEach(other=>{if(other!==menu)other.hidden=true});menu.hidden=!menu.hidden});
   document.querySelectorAll('[data-action]').forEach(button=>button.onclick=async e=>{e.stopPropagation();const id=Number(button.dataset.id),d=dramas.find(item=>item.id===id),action=button.dataset.action;if(!d)return;try{if(action==='edit')editDrama(id,d);if(action==='rate')rateDrama(id,d.title,d.show_score,d);if(action==='drop'&&confirm(`Drop "${d.title}"? It will move to Dropped without a rating.`)){await api(`/dramas/${id}`,{method:'PUT',body:JSON.stringify({dropped:true})});showToast('Show dropped');render()}if(action==='resume'){await api(`/dramas/${id}`,{method:'PUT',body:JSON.stringify({dropped:false})});showToast('Show back to watching');render()}if(action==='delete'&&confirm('Delete this drama and all its journal entries?')){await api(`/dramas/${id}`,{method:'DELETE'});showToast('Drama deleted');render()}}catch(err){showToast(err.message)}});
+}
+function genresOf(d){
+  const parts=String(d.genre||'').split(/[,，、;；]/).map(s=>s.trim()).filter(Boolean);
+  return parts.length?[...new Set(parts)]:['Uncategorized'];
+}
+function yearOf(d){
+  const raw=d.show_score!=null?(d.watch_end_date||d.completed_at):(d.dropped?(d.dropped_at||d.watch_end_date||d.updated_at):'');
+  return raw?String(raw).slice(0,4):'';
+}
+function finishKey(d){
+  return String(d.watch_end_date||d.completed_at||d.updated_at||'').slice(0,10);
+}
+function byFinish(a,b){
+  return finishKey(a).localeCompare(finishKey(b))||String(a.completed_at||'').localeCompare(String(b.completed_at||''))||a.id-b.id;
+}
+function actorNames(d){
+  const seen=new Set(),names=[];
+  for(const field of ['cast_1','cast_2','cast_3','cast_4']) for(const raw of String(d[field]||'').split(/[,，、;；]/)){
+    const name=raw.trim();if(!name)continue;const key=name.toLocaleLowerCase();if(seen.has(key))continue;seen.add(key);names.push(name);
+  }
+  return names;
+}
+function statPanel(title,body){
+  return `<section class="panel annual-panel"><h2>${esc(title)}</h2>${body}</section>`;
+}
+async function annual(year){
+  app.classList.remove('detail-view');
+  const dramas=await api('/dramas');
+  const currentYear=String(new Date().getFullYear());
+  const years=new Set([currentYear]);dramas.forEach(d=>{const y=yearOf(d);if(/^\d{4}$/.test(y))years.add(y)});
+  const options=[...years].sort().reverse();
+  const activeYear=year&&/^\d{4}$/.test(year)?year:currentYear;
+  const yearly=dramas.filter(d=>yearOf(d)===activeYear);
+  const completed=yearly.filter(d=>d.show_score!=null),dropped=yearly.filter(d=>d.show_score==null&&d.dropped),ended=completed.concat(dropped);
+  const genreCounts=new Map();
+  for(const d of ended) for(const genre of genresOf(d)) genreCounts.set(genre,(genreCounts.get(genre)||0)+1);
+  const genreRows=[...genreCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
+  const actorCounts=new Map();
+  for(const d of ended) for(const name of actorNames(d)){
+    const key=name.toLocaleLowerCase(),entry=actorCounts.get(key)||{name,count:0};entry.count++;actorCounts.set(key,entry);
+  }
+  const actors=[...actorCounts.values()].sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name)).slice(0,5);
+  const topRated=completed.filter(d=>Number(d.show_score)>=9).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
+  const bestByGenre=new Map();
+  for(const d of completed){
+    const score=Number(d.show_score);
+    for(const genre of genresOf(d)){
+      const current=bestByGenre.get(genre);
+      if(!current||score>current.score)bestByGenre.set(genre,{score,shows:[d]});
+      else if(score===current.score)current.shows.push(d);
+    }
+  }
+  const genreBest=[...bestByGenre.entries()].map(([genre,entry])=>({genre,score:entry.score,shows:entry.shows.sort(byFinish)})).sort((a,b)=>b.score-a.score||a.genre.localeCompare(b.genre));
+  const showLine=(d,extra='')=>`<div class="annual-show"><a href="#drama/${d.id}/summary">${esc(d.title)}</a><span>${Number(d.show_score).toFixed(1)} / 10${extra?` · ${extra}`:''}</span></div>`;
+  const stat=(value,label)=>`<div class="annual-stat"><strong>${value}</strong><span>${label}</span></div>`;
+  app.innerHTML=`<a class="back-link" href="#">← &nbsp;Back to my dramas</a><section class="annual-head"><div><div class="eyebrow">YOUR YEAR IN DRAMA</div><h1>Annual summary</h1><p>Shows finished or dropped in ${activeYear}.</p></div><label class="annual-year-label">YEAR <select id="annual-year" class="annual-year-select">${options.map(y=>`<option value="${y}" ${y===activeYear?'selected':''}>${y}</option>`).join('')}</select></label></section><div class="annual-stats">${stat(completed.length,'completed shows')}${stat(dropped.length,'dropped shows')}${stat(genreRows.length,'genres')}</div><div class="annual-grid">${statPanel('Shows by genre',genreRows.length?`<div class="annual-rows">${genreRows.map(([genre,count])=>`<div class="annual-row"><span>${esc(genre)}</span><strong>${count}</strong></div>`).join('')}</div>`:'<div class="empty">No finished or dropped shows this year.</div>')}${statPanel('Top 5 most watched actors',actors.length?`<div class="annual-rows">${actors.map((actor,i)=>`<div class="annual-row"><span>${i+1}. ${esc(actor.name)}</span><strong>${actor.count}</strong></div>`).join('')}</div>`:'<div class="empty">Add cast names to your shows to see this list.</div>')}${statPanel('Top rated shows · 9+',topRated.length?`<div class="annual-shows">${topRated.map(d=>showLine(d,`ended ${esc(finishKey(d))}`)).join('')}</div>`:'<div class="empty">No shows rated 9 or higher this year.</div>')}${statPanel('Top rated show by genre',genreBest.length?`<div class="annual-best">${genreBest.map(entry=>`<div class="annual-best-genre"><div class="annual-best-head"><b>${esc(entry.genre)}</b><span>${entry.score.toFixed(1)} / 10</span></div>${entry.shows.map(d=>`<div class="annual-show"><a href="#drama/${d.id}/summary">${esc(d.title)}</a></div>`).join('')}</div>`).join('')}</div>`:'<div class="empty">Rate a show to see the best in each genre.</div>')}</div>`;
+  document.querySelector('#annual-year').onchange=e=>{location.hash=e.target.value===currentYear?'#annual':`#annual/${e.target.value}`};
 }
 function entries(items,type){if(!items.length)return '<div class="empty">Nothing here yet. Add your first one above.</div>';return `<div class="list">${items.map(x=>`<div class="list-item"><span>${type==='plot_points'?`<strong class="plot-episode">EP ${x.episode}</strong> · `:''}${esc(type==='characters'?x.name:x.text)}</span><span class="entry-actions">${type==='characters'?`<button class="edit-btn" type="button" data-edit-character="${x.id}" data-name="${esc(x.name)}">Edit</button>`:''}<button class="delete-btn" title="Delete" data-del="${type}" data-item="${x.id}">×</button></span></div>`).join('')}</div>`}
 function characterList(items){
@@ -173,5 +230,5 @@ async function detail(id,requestedView){
   document.querySelectorAll('[data-edit-character]').forEach(b=>b.onclick=()=>{const character=d.characters.find(item=>item.id===Number(b.dataset.editCharacter));if(character)editCharacter(id,character)});
   document.querySelectorAll('[data-move-character]').forEach(b=>b.onclick=async()=>{try{await api(`/dramas/${id}/characters/${b.dataset.moveCharacter}/move`,{method:'POST',body:JSON.stringify({direction:b.dataset.direction})});render()}catch(err){showToast(err.message)}});
 }
-async function render(){const match=location.hash.match(/^#drama\/(\d+)(?:\/(tracking|summary))?$/);try{if(match)await detail(match[1],match[2]);else await home()}catch(e){app.innerHTML=`<div class="empty-home">This drama could not be found. <a href="#">Return to your watchlist</a></div>`}}
+async function render(){const match=location.hash.match(/^#drama\/(\d+)(?:\/(tracking|summary))?$/),annualMatch=location.hash.match(/^#annual(?:\/(\d{4}))?$/);try{if(match)await detail(match[1],match[2]);else if(annualMatch)await annual(annualMatch[1]);else await home()}catch(e){app.innerHTML=`<div class="empty-home">This page could not be found. <a href="#">Return to your watchlist</a></div>`}}
 window.addEventListener('hashchange',render);render();
