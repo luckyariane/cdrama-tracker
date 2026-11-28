@@ -125,7 +125,8 @@ def init_db():
           plot_rating INTEGER NOT NULL DEFAULT 0 CHECK(plot_rating BETWEEN 0 AND 4),
           visuals_rating INTEGER NOT NULL DEFAULT 0 CHECK(visuals_rating BETWEEN 0 AND 4),
           hashtags TEXT NOT NULL DEFAULT '',
-          genre TEXT NOT NULL DEFAULT '', cast_1 TEXT NOT NULL DEFAULT '', cast_2 TEXT NOT NULL DEFAULT '',
+          genre TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+          cast_1 TEXT NOT NULL DEFAULT '', cast_2 TEXT NOT NULL DEFAULT '',
           cast_3 TEXT NOT NULL DEFAULT '', cast_4 TEXT NOT NULL DEFAULT '',
           cast_1_gender TEXT NOT NULL DEFAULT '', cast_2_gender TEXT NOT NULL DEFAULT '',
           cast_3_gender TEXT NOT NULL DEFAULT '', cast_4_gender TEXT NOT NULL DEFAULT '',
@@ -201,7 +202,7 @@ def init_db():
         if 'hashtags' not in drama_columns:
             db.execute("ALTER TABLE dramas ADD COLUMN hashtags TEXT NOT NULL DEFAULT ''")
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
-        for column in ('genre','cast_1','cast_2','cast_3','cast_4','poster_url','poster_file'):
+        for column in ('genre','notes','cast_1','cast_2','cast_3','cast_4','poster_url','poster_file'):
             if column not in drama_columns:
                 db.execute(f"ALTER TABLE dramas ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
@@ -572,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                         except (TypeError,ValueError): return self.send_json({'error':'Choose a valid journal.'},400)
                         if not db.execute('SELECT id FROM journals WHERE id=?',(journal_id,)).fetchone():
                             return self.send_json({'error':'Choose a valid journal.'},400)
-                    copied = ('url','color_theme','episode_count','release_year','genre','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url')
+                    copied = ('url','color_theme','episode_count','release_year','genre','notes','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url')
                     values = {column: source[column] for column in copied}
                     values.update({'title':title,'episode':episode,'show_score':score_value,
                       'completed_at':f'{end_date} 00:00:00.000' if score_value is not None else None,
@@ -647,7 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                 title_value = str(data.get('title','')).strip()
                 if not title_value: return self.send_json({'error':'Please enter a show name.'},400)
             text_updates = {}
-            for field, limit in (('genre',100),('cast_1',100),('cast_2',100),('cast_3',100),('cast_4',100)):
+            for field, limit in (('genre',100),('notes',1000),('cast_1',100),('cast_2',100),('cast_3',100),('cast_4',100)):
                 if field in data:
                     value=str(data.get(field) or '').strip()
                     if len(value)>limit: return self.send_json({'error':f'{field.replace("_", " ").title()} must be {limit} characters or fewer.'},400)
