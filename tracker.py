@@ -40,6 +40,7 @@ def init_db():
           id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
           episode INTEGER NOT NULL DEFAULT 0, color_theme INTEGER NOT NULL DEFAULT 0,
           dropped INTEGER NOT NULL DEFAULT 0, dropped_at TEXT,
+          release_year INTEGER NOT NULL DEFAULT (CAST(strftime('%Y','now') AS INTEGER)),
           episode_count INTEGER CHECK(episode_count BETWEEN 1 AND 9999),
           show_score REAL CHECK(show_score BETWEEN 0 AND 10),
           romance_rating INTEGER NOT NULL DEFAULT 0 CHECK(romance_rating BETWEEN 0 AND 4),
@@ -143,6 +144,8 @@ def init_db():
             db.execute('ALTER TABLE dramas ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0')
         if 'dropped_at' not in drama_columns:
             db.execute('ALTER TABLE dramas ADD COLUMN dropped_at TEXT')
+        if 'release_year' not in drama_columns:
+            db.execute(f'ALTER TABLE dramas ADD COLUMN release_year INTEGER NOT NULL DEFAULT {date.today().year}')
         moment_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='moments'").fetchone()['sql']
         if 'BETWEEN 1 AND 4' in moment_sql or 'episode INTEGER NOT NULL' in moment_sql:
             db.execute('DROP INDEX IF EXISTS moments_sort')
@@ -248,6 +251,12 @@ class Handler(BaseHTTPRequestHandler):
                 try: episode_count=int(data.get('episode_count'))
                 except (TypeError,ValueError): return self.send_json({'error':'Enter the total number of episodes.'},400)
                 if episode_count not in range(1,10000): return self.send_json({'error':'Episode count must be between 1 and 9999.'},400)
+                release_year = date.today().year
+                if 'release_year' in data:
+                    try: release_year = int(data.get('release_year'))
+                    except (TypeError,ValueError): return self.send_json({'error':'Release year must be a year.'},400)
+                    if release_year not in range(1900, date.today().year + 2):
+                        return self.send_json({'error':f'Release year must be between 1900 and {date.today().year + 1}.'},400)
                 url = str(data.get('url','')).strip()
                 if url and urlparse(url).scheme not in ('http','https'):
                     return self.send_json({'error':'Drama links must start with http:// or https://.'},400)
@@ -260,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
                 used = {row['color_theme'] for row in db.execute('SELECT color_theme FROM dramas')}
                 available = [theme for theme in range(THEME_COUNT) if theme not in used]
                 theme = random.choice(available or list(range(THEME_COUNT)))
-                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date) VALUES(?,?,?,?,?)", (title, url, theme, episode_count, start_date))
+                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year) VALUES(?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year))
                 return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
             parts = path.strip('/').split('/')
             if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'dramas':
@@ -391,6 +400,12 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(raw, str):
                     raw = raw.strip().lower() in ('1','true','yes')
                 dropped_value = 1 if raw else 0
+            release_year_value = None
+            if 'release_year' in data:
+                try: release_year_value = int(data.get('release_year'))
+                except (TypeError,ValueError): return self.send_json({'error':'Release year must be a year.'},400)
+                if release_year_value not in range(1900, date.today().year + 2):
+                    return self.send_json({'error':f'Release year must be between 1900 and {date.today().year + 1}.'},400)
             episode_count_value = None
             if 'episode_count' in data:
                 episode_count_value=data.get('episode_count')
@@ -424,6 +439,8 @@ class Handler(BaseHTTPRequestHandler):
                     if 'poster_url' in data: remove_saved_poster(previous_poster)
                 if 'episode_count' in data:
                     db.execute("UPDATE dramas SET episode_count=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(episode_count_value,did))
+                if release_year_value is not None:
+                    db.execute("UPDATE dramas SET release_year=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(release_year_value,did))
                 if watch_dates:
                     assignments=','.join(f'{field}=?' for field in watch_dates)
                     db.execute(f"UPDATE dramas SET {assignments},updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(*watch_dates.values(),did))
