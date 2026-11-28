@@ -20,6 +20,40 @@ PORT = 8765
 THEME_COUNT = 8
 POSTER_TYPES = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}
 GENRES = ('Fantasy','Historical','Modern','Republican')
+def norm_cast(name):
+    return ''.join(ch for ch in str(name).lower() if ch.isalnum())
+CAST_GENDERS = {norm_cast(k): v for k, v in {
+    'Ai Mi':'female', 'Ao Ruipeng':'male', 'Bai Lu':'female', 'Bai Shu':'male',
+    "Bao Shang'en":'female', 'Bright Vachirawit':'male', 'Chang Huasen':'male', 'Chen Duling':'female',
+    'Chen Feiyu':'male', 'Chen Jingke':'male', 'Chen Xingxu':'male', 'Chen Zheyuan':'male',
+    'Cheng Lei':'male', 'Cheng Xiao':'female', 'Ci Sha':'male', 'Cui Yuxin':'male',
+    'Dai Lu Wa':'female', 'Dai Yunfan':'male', 'Deng Enxi':'female', 'Deng Wei':'male',
+    'Dew Jirawat':'male', 'Dilraba Dilmurat':'female', 'Ding Yongdai':'male', 'Ding Yuxi':'male',
+    'Dong Si Cheng':'male', 'Dong Sicheng':'male', 'Dylan Wang':'male', 'Esther Wang':'female',
+    'Esther Yu':'female', 'Fan Yilun':'male', 'Fang Jin':'female', 'Feng Yilun':'male',
+    'Gao Weiguang':'male', 'Guan Xiaotong':'female', 'Gulnezer Bextiyar':'female', 'He Yu':'male',
+    'Hou Minghao':'male', 'Hu Yixuan':'female', 'Jia Bing':'male', 'Jiang Peiyao':'female',
+    'Jin Shijia':'male', 'Jing Boran':'male', 'Joseph Zeng':'male', 'Ju Jingyi':'female',
+    "Kong Xue'er":'female', 'Lai Wei Ming':'male', 'Li Ge Yang':'male', 'Li Hongyi':'male',
+    'Li Yitong':'female', 'Li Yunrui':'male', 'Li Yurui':'male', 'Liang Jingkang':'male',
+    'Lin Yi':'male', 'Liu Dongxin':'male', 'Liu Xiening':'female', 'Liu Xueyi':'male',
+    'Lu Yu Xiao':'female', 'Lu Yuxiao':'female', 'Luo Yunxi':'male', 'Ma Wenyuan':'male',
+    'Meng Ziyi':'female', 'Miles Wei':'male', 'Peng Xiaoran':'female', 'Qiao Zhenyu':'male',
+    'Qin Lan':'female', 'Quan Yilun':'male', 'Ren Jialun':'male', 'Ren Min':'female',
+    'Shen Yujie':'female', 'Song Weilong':'male', 'Su Xiaotong':'female', 'Sun Qian':'female',
+    'Sun Zhenni':'female', 'Tan Jianci':'male', 'Tan Songyun':'female', 'Tang Xiaotian':'male',
+    'Tian Jiarui':'male', 'Tian Xi Wei':'female', 'Tian Xiwei':'female', 'Tu Tontawan':'female',
+    'Wan Peng':'female', 'Wang Churan':'female', 'Wang Herun':'female', 'Wang Xingyue':'male',
+    'Wang Yuwen':'female', 'Wang Ziqi':'male', 'Wei Daxun':'male', 'William Chan':'male',
+    'Win Metawin':'male', 'Wu Jinyan':'female', 'Wu Lei':'male', 'Xie Keyin':'female',
+    'Xu Kai':'male', 'Xu Ruohan':'female', 'Yan An':'male', 'Yang Chao Yue':'female',
+    'Yao Chi':'male', 'Zeng Shunxi':'male', 'Zhang Jingyi':'female', 'Zhang Linghe':'male',
+    'Zhang Miaoyi':'female', 'Zhang Xincheng':'male', 'Zhao Jinmai':'female', 'Zhao Lusi':'female',
+    'Zheng Hehuizi':'female', 'Zhou Keyu':'male', 'Zhou Qi':'male', 'Zhou Ye':'female',
+    'Zhou Yiran':'male',
+}.items()}
+def infer_cast_gender(name):
+    return CAST_GENDERS.get(norm_cast(name), '')
 MAX_POSTER_BYTES = 8 * 1024 * 1024
 
 
@@ -53,7 +87,10 @@ def init_db():
           visuals_rating INTEGER NOT NULL DEFAULT 0 CHECK(visuals_rating BETWEEN 0 AND 4),
           hashtags TEXT NOT NULL DEFAULT '',
           genre TEXT NOT NULL DEFAULT '', cast_1 TEXT NOT NULL DEFAULT '', cast_2 TEXT NOT NULL DEFAULT '',
-          cast_3 TEXT NOT NULL DEFAULT '', cast_4 TEXT NOT NULL DEFAULT '', poster_url TEXT NOT NULL DEFAULT '',
+          cast_3 TEXT NOT NULL DEFAULT '', cast_4 TEXT NOT NULL DEFAULT '',
+          cast_1_gender TEXT NOT NULL DEFAULT '', cast_2_gender TEXT NOT NULL DEFAULT '',
+          cast_3_gender TEXT NOT NULL DEFAULT '', cast_4_gender TEXT NOT NULL DEFAULT '',
+          poster_url TEXT NOT NULL DEFAULT '',
           poster_file TEXT NOT NULL DEFAULT '',
           created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
           completed_at TEXT, watch_start_date TEXT NOT NULL DEFAULT (date('now')), watch_end_date TEXT,
@@ -147,6 +184,20 @@ def init_db():
             db.execute('ALTER TABLE dramas ADD COLUMN dropped_at TEXT')
         if 'release_year' not in drama_columns:
             db.execute(f'ALTER TABLE dramas ADD COLUMN release_year INTEGER NOT NULL DEFAULT {date.today().year}')
+        drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
+        for column in ('cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender'):
+            if column not in drama_columns:
+                db.execute(f"ALTER TABLE dramas ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        for row in db.execute('SELECT id,cast_1,cast_2,cast_3,cast_4,cast_1_gender,cast_2_gender,cast_3_gender,cast_4_gender FROM dramas'):
+            updates = {}
+            for index in range(1,5):
+                field = f'cast_{index}_gender'
+                if not row[field]:
+                    inferred = infer_cast_gender(row[f'cast_{index}'])
+                    if inferred: updates[field] = inferred
+            if updates:
+                assignments = ','.join(f'{field}=?' for field in updates)
+                db.execute(f'UPDATE dramas SET {assignments} WHERE id=?', (*updates.values(), row['id']))
         moment_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='moments'").fetchone()['sql']
         if 'BETWEEN 1 AND 4' in moment_sql or 'episode INTEGER NOT NULL' in moment_sql:
             db.execute('DROP INDEX IF EXISTS moments_sort')
@@ -381,6 +432,16 @@ class Handler(BaseHTTPRequestHandler):
                     if len(value)>limit: return self.send_json({'error':f'{field.replace("_", " ").title()} must be {limit} characters or fewer.'},400)
                     if field == 'genre' and value and value not in GENRES:
                         return self.send_json({'error':'Choose a valid genre.'},400)
+                    text_updates[field]=value
+            for index in range(1,5):
+                name_field=f'cast_{index}'
+                field=f'cast_{index}_gender'
+                value=str(data.get(field) or '').strip().lower()
+                if value and value not in ('male','female'):
+                    return self.send_json({'error':'Cast gender must be male, female, or blank.'},400)
+                if f'cast_{index}' in data and not value:
+                    value=infer_cast_gender(str(data.get(f'cast_{index}') or ''))
+                if field in data or f'cast_{index}' in data:
                     text_updates[field]=value
             if 'poster_url' in data:
                 poster_url=str(data.get('poster_url') or '').strip()
