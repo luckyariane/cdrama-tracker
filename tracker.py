@@ -251,10 +251,16 @@ class Handler(BaseHTTPRequestHandler):
                 url = str(data.get('url','')).strip()
                 if url and urlparse(url).scheme not in ('http','https'):
                     return self.send_json({'error':'Drama links must start with http:// or https://.'},400)
+                start_date = str(data.get('watch_start_date','')).strip()
+                if start_date:
+                    try: start_date = date.fromisoformat(start_date).isoformat()
+                    except ValueError: return self.send_json({'error':'Enter the start date in YYYY-MM-DD format.'},400)
+                else:
+                    start_date = date.today().isoformat()
                 used = {row['color_theme'] for row in db.execute('SELECT color_theme FROM dramas')}
                 available = [theme for theme in range(THEME_COUNT) if theme not in used]
                 theme = random.choice(available or list(range(THEME_COUNT)))
-                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count) VALUES(?,?,?,?)", (title, url, theme, episode_count))
+                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date) VALUES(?,?,?,?,?)", (title, url, theme, episode_count, start_date))
                 return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
             parts = path.strip('/').split('/')
             if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'dramas':
