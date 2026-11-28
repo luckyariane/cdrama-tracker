@@ -19,6 +19,7 @@ POSTER_DIR = ROOT / "posters"
 PORT = 8765
 THEME_COUNT = 8
 POSTER_TYPES = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}
+GENRES = ('Fantasy','Historical','Modern','Republican')
 MAX_POSTER_BYTES = 8 * 1024 * 1024
 
 
@@ -257,6 +258,9 @@ class Handler(BaseHTTPRequestHandler):
                     except (TypeError,ValueError): return self.send_json({'error':'Release year must be a year.'},400)
                     if release_year not in range(1900, date.today().year + 2):
                         return self.send_json({'error':f'Release year must be between 1900 and {date.today().year + 1}.'},400)
+                genre = str(data.get('genre','')).strip()
+                if genre and genre not in GENRES:
+                    return self.send_json({'error':'Choose a valid genre.'},400)
                 url = str(data.get('url','')).strip()
                 if url and urlparse(url).scheme not in ('http','https'):
                     return self.send_json({'error':'Drama links must start with http:// or https://.'},400)
@@ -269,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                 used = {row['color_theme'] for row in db.execute('SELECT color_theme FROM dramas')}
                 available = [theme for theme in range(THEME_COUNT) if theme not in used]
                 theme = random.choice(available or list(range(THEME_COUNT)))
-                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year) VALUES(?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year))
+                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year,genre) VALUES(?,?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year, genre))
                 return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
             parts = path.strip('/').split('/')
             if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'dramas':
