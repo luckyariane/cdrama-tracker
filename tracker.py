@@ -12,7 +12,9 @@ from datetime import date
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).parent
-DB = ROOT / "cdrama_tracker.sqlite3"
+DATA_DIR = ROOT / "data"
+DB = DATA_DIR / "cdrama_tracker.sqlite3"
+LEGACY_DB = ROOT / "cdrama_tracker.sqlite3"
 POSTER_DIR = ROOT / "posters"
 PORT = 8765
 THEME_COUNT = 8
@@ -21,6 +23,7 @@ MAX_POSTER_BYTES = 8 * 1024 * 1024
 
 
 def connect():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(DB)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
@@ -28,6 +31,9 @@ def connect():
 
 
 def init_db():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if LEGACY_DB.exists() and not DB.exists():
+        LEGACY_DB.replace(DB)
     with connect() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS dramas (
@@ -36,7 +42,9 @@ def init_db():
           episode_count INTEGER CHECK(episode_count BETWEEN 1 AND 9999),
           show_score REAL CHECK(show_score BETWEEN 0 AND 10),
           romance_rating INTEGER NOT NULL DEFAULT 0 CHECK(romance_rating BETWEEN 0 AND 4),
+          butterfly_rating INTEGER NOT NULL DEFAULT 0 CHECK(butterfly_rating BETWEEN 0 AND 4),
           action_rating INTEGER NOT NULL DEFAULT 0 CHECK(action_rating BETWEEN 0 AND 4),
+          angry_rating INTEGER NOT NULL DEFAULT 0 CHECK(angry_rating BETWEEN 0 AND 4),
           character_rating INTEGER NOT NULL DEFAULT 0 CHECK(character_rating BETWEEN 0 AND 4),
           plot_rating INTEGER NOT NULL DEFAULT 0 CHECK(plot_rating BETWEEN 0 AND 4),
           visuals_rating INTEGER NOT NULL DEFAULT 0 CHECK(visuals_rating BETWEEN 0 AND 4),
@@ -97,7 +105,7 @@ def init_db():
             if 'show_rating' in drama_columns:
                 db.execute('UPDATE dramas SET show_score=show_rating*2.0 WHERE show_rating IS NOT NULL')
             drama_columns.add('show_score')
-        for column in ('romance_rating','action_rating','character_rating','plot_rating','visuals_rating'):
+        for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating'):
             if column not in drama_columns:
                 db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} BETWEEN 0 AND 4)')
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
@@ -381,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                     except (TypeError,ValueError): return self.send_json({'error':'Choose a rating from 0.0 to 10.0.'},400)
                     if not 0 <= score_value <= 10: return self.send_json({'error':'Choose a rating from 0.0 to 10.0.'},400)
             category_values = {}
-            for column in ('romance_rating','action_rating','character_rating','plot_rating','visuals_rating'):
+            for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating'):
                 if column in data:
                     try: value = int(data[column])
                     except (TypeError,ValueError): return self.send_json({'error':'Category ratings must be from 0 to 4.'},400)
