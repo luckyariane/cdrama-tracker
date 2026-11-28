@@ -379,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
                 if field in data:
                     value=str(data.get(field) or '').strip()
                     if len(value)>limit: return self.send_json({'error':f'{field.replace("_", " ").title()} must be {limit} characters or fewer.'},400)
+                    if field == 'genre' and value and value not in GENRES:
+                        return self.send_json({'error':'Choose a valid genre.'},400)
                     text_updates[field]=value
             if 'poster_url' in data:
                 poster_url=str(data.get('poster_url') or '').strip()

@@ -16,8 +16,8 @@ const showCategories = [
 ];
 const genres = ['Fantasy','Historical','Modern','Republican'];
 const genreOptions = current => {
-  const value=String(current||'').trim(),legacy=value&&!genres.includes(value)?`<option value="${esc(value)}" selected>${esc(value)} (existing)</option>`:'';
-  return `<option value="" ${value?'':'selected'}>Any genre</option>${genres.map(g=>`<option value="${g}" ${g===value?'selected':''}>${g}</option>`).join('')}${legacy}`;
+  const value=String(current||'').trim();
+  return `<option value="" ${value?'':'selected'}>Any genre</option>${genres.map(g=>`<option value="${g}" ${g===value?'selected':''}>${g}</option>`).join('')}`;
 };
 const themes = [
   {accent:'#82947a',soft:'#eef1e9',ink:'#52644d'}, {accent:'#d68d82',soft:'#f8eeeb',ink:'#965f58'},
