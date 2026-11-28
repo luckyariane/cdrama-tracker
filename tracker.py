@@ -20,6 +20,8 @@ PORT = 8765
 THEME_COUNT = 8
 POSTER_TYPES = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}
 GENRES = ('Fantasy','Historical','Modern','Republican')
+JOURNAL_COLORS = {'Blue':'#4b78a8','Purple':'#8b63b6','Pink':'#d36d9c','Teal':'#2f9d94','Amber':'#d39a45','Red':'#c95f5f','Green':'#669b6f','Slate':'#758397'}
+SEED_JOURNALS = (('Blue',2023,1),('Purple',2024,2),('Pink',2025,3),('Teal',2026,4))
 def norm_cast(name):
     return ''.join(ch for ch in str(name).lower() if ch.isalnum())
 CAST_GENDERS = {norm_cast(k): v for k, v in {
@@ -95,6 +97,11 @@ def init_db():
         LEGACY_DB.replace(DB)
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS journals (
+          id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, year INTEGER NOT NULL,
+          sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(name,year)
+        );
         CREATE TABLE IF NOT EXISTS dramas (
           id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
           episode INTEGER NOT NULL DEFAULT 0, color_theme INTEGER NOT NULL DEFAULT 0,
@@ -102,6 +109,7 @@ def init_db():
           rewatch INTEGER NOT NULL DEFAULT 0 CHECK(rewatch IN (0,1)),
           group_watch INTEGER NOT NULL DEFAULT 0 CHECK(group_watch IN (0,1)),
           rewatch_of INTEGER REFERENCES dramas(id) ON DELETE SET NULL,
+          journal_id INTEGER REFERENCES journals(id) ON DELETE SET NULL,
           release_year INTEGER NOT NULL DEFAULT (CAST(strftime('%Y','now') AS INTEGER)),
           episode_count INTEGER CHECK(episode_count BETWEEN 1 AND 9999),
           show_score REAL CHECK(show_score BETWEEN 0 AND 10),
@@ -148,6 +156,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS plot_sort ON plot_points(drama_id, id DESC);
         CREATE INDEX IF NOT EXISTS moments_sort ON moments(drama_id, id DESC);
         CREATE INDEX IF NOT EXISTS progress_activity_sort ON progress_activity(drama_id, id DESC);
+        CREATE INDEX IF NOT EXISTS journals_sort ON journals(year DESC, id DESC);
         """)
         # Add the episode column to databases created by earlier tracker versions.
         columns = {row['name'] for row in db.execute('PRAGMA table_info(plot_points)')}
@@ -221,6 +230,19 @@ def init_db():
                 db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} IN (0,1))')
         if 'rewatch_of' not in drama_columns:
             db.execute('ALTER TABLE dramas ADD COLUMN rewatch_of INTEGER REFERENCES dramas(id) ON DELETE SET NULL')
+        for name, year, position in SEED_JOURNALS:
+            db.execute('INSERT OR IGNORE INTO journals(name,color,year,sort_order) VALUES(?,?,?,?)',(name,JOURNAL_COLORS[name],year,position))
+        drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
+        if 'journal_id' not in drama_columns:
+            db.execute('ALTER TABLE dramas ADD COLUMN journal_id INTEGER REFERENCES journals(id) ON DELETE SET NULL')
+            drama_columns.add('journal_id')
+        teal = db.execute("SELECT id FROM journals WHERE name='Teal' AND year=2026").fetchone()
+        pink = db.execute("SELECT id FROM journals WHERE name='Pink' AND year=2025").fetchone()
+        cutoff = db.execute("SELECT min(id) AS id FROM dramas WHERE lower(title) LIKE '%blossom%through%cloud%'").fetchone()['id']
+        if teal and cutoff:
+            db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL AND id>=?',(teal['id'],cutoff))
+        if pink:
+            db.execute('UPDATE dramas SET journal_id=? WHERE journal_id IS NULL',(pink['id'],))
         for row in db.execute('SELECT id,cast_1,cast_2,cast_3,cast_4,cast_1_gender,cast_2_gender,cast_3_gender,cast_4_gender FROM dramas'):
             updates = {}
             for index in range(1,5):
@@ -261,6 +283,36 @@ def rowdict(row):
     return dict(row) if row else None
 
 
+def journal_dict(row):
+    if not row:
+        return None
+    item = rowdict(row)
+    item['label'] = f"{row['name']} {row['year']}"
+    return item
+
+
+def journal_for(db, journal_id):
+    if journal_id is None:
+        return None
+    return journal_dict(db.execute('SELECT id,name,color,year FROM journals WHERE id=?',(journal_id,)).fetchone())
+
+
+def journal_map(db):
+    return {row['id']: journal_dict(row) for row in db.execute('SELECT id,name,color,year FROM journals ORDER BY year DESC,id DESC')}
+
+
+def attach_journals(db, items):
+    journals = journal_map(db)
+    for item in items:
+        item['journal'] = journals.get(item.get('journal_id'))
+    return items
+
+
+def latest_journal_id(db):
+    row = db.execute('SELECT id FROM journals ORDER BY year DESC,id DESC LIMIT 1').fetchone()
+    return row['id'] if row else None
+
+
 def remove_saved_poster(value):
     if not value or not value.startswith('/posters/'):
         return
@@ -286,12 +338,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/api/journals':
+            with connect() as db:
+                rows = db.execute('SELECT id,name,color,year FROM journals ORDER BY year DESC,id DESC').fetchall()
+            return self.send_json([journal_dict(r) for r in rows])
         if path == '/api/dramas':
             with connect() as db:
                 rows = db.execute("""SELECT d.*, (SELECT COUNT(*) FROM moments m WHERE m.drama_id=d.id) moment_count,
                   (SELECT COUNT(*) FROM characters c WHERE c.drama_id=d.id) character_count
                   FROM dramas d ORDER BY updated_at DESC, id DESC""").fetchall()
-            return self.send_json([rowdict(r) for r in rows])
+                items = attach_journals(db, [rowdict(r) for r in rows])
+            return self.send_json(items)
         if path.startswith('/api/dramas/'):
             try: drama_id = int(path.split('/')[3])
             except (ValueError, IndexError): return self.send_json({'error':'Not found'}, 404)
@@ -299,6 +356,7 @@ class Handler(BaseHTTPRequestHandler):
                 drama = db.execute('SELECT * FROM dramas WHERE id=?', (drama_id,)).fetchone()
                 if not drama: return self.send_json({'error':'Not found'}, 404)
                 result = rowdict(drama)
+                result['journal'] = journal_for(db, drama['journal_id'])
                 result['characters'] = [rowdict(r) for r in db.execute('SELECT * FROM characters WHERE drama_id=? ORDER BY sort_order,id', (drama_id,))]
                 result['moments'] = [rowdict(r) for r in db.execute('SELECT * FROM moments WHERE drama_id=? ORDER BY (episode IS NULL) ASC, episode DESC, created_at DESC, id DESC', (drama_id,))]
                 result['rewatch_source'] = None
@@ -334,6 +392,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         data = self.body()
+        if path == '/api/journals':
+            name = str(data.get('color','')).strip()
+            if name not in JOURNAL_COLORS: return self.send_json({'error':'Choose a journal color from the list.'},400)
+            try: year = int(data.get('year'))
+            except (TypeError,ValueError): return self.send_json({'error':'Journal year must be a year.'},400)
+            if year not in range(1900, date.today().year + 2):
+                return self.send_json({'error':f'Journal year must be between 1900 and {date.today().year + 1}.'},400)
+            with connect() as db:
+                if db.execute('SELECT id FROM journals WHERE lower(name)=lower(?) AND year=?',(name,year)).fetchone():
+                    return self.send_json({'error':'That journal already exists.'},400)
+                position = db.execute('SELECT coalesce(max(sort_order),0)+1 AS next FROM journals').fetchone()['next']
+                cur = db.execute('INSERT INTO journals(name,color,year,sort_order) VALUES(?,?,?,?)',(name,JOURNAL_COLORS[name],year,position))
+                return self.send_json(journal_dict(db.execute('SELECT id,name,color,year FROM journals WHERE id=?',(cur.lastrowid,)).fetchone()),201)
         with connect() as db:
             parts = urlparse(self.path).path.strip('/').split('/')
             if len(parts)==6 and parts[:2]==['api','dramas'] and parts[3]=='characters' and parts[5]=='move':
@@ -375,7 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                 used = {row['color_theme'] for row in db.execute('SELECT color_theme FROM dramas')}
                 available = [theme for theme in range(THEME_COUNT) if theme not in used]
                 theme = random.choice(available or list(range(THEME_COUNT)))
-                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year,genre) VALUES(?,?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year, genre))
+                journal_id = latest_journal_id(db)
+                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year,genre,journal_id) VALUES(?,?,?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year, genre, journal_id))
                 return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
             parts = path.strip('/').split('/')
             if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'dramas':
@@ -438,12 +510,20 @@ class Handler(BaseHTTPRequestHandler):
                     if group_value is None: return self.send_json({'error':'Group watch must be true or false.'},400)
                     try: episode = max(0,int(data.get('episode',0)))
                     except (TypeError,ValueError): return self.send_json({'error':'Episode must be a number.'},400)
+                    journal_id = data.get('journal_id')
+                    if journal_id in (None,''):
+                        journal_id = latest_journal_id(db)
+                    else:
+                        try: journal_id = int(journal_id)
+                        except (TypeError,ValueError): return self.send_json({'error':'Choose a valid journal.'},400)
+                        if not db.execute('SELECT id FROM journals WHERE id=?',(journal_id,)).fetchone():
+                            return self.send_json({'error':'Choose a valid journal.'},400)
                     copied = ('url','color_theme','episode_count','release_year','genre','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url')
                     values = {column: source[column] for column in copied}
                     values.update({'title':title,'episode':episode,'show_score':score_value,
                       'completed_at':f'{end_date} 00:00:00.000' if score_value is not None else None,
                       'watch_start_date':start_date,'watch_end_date':end_date,
-                      'rewatch':1,'group_watch':group_value,'rewatch_of':did})
+                      'rewatch':1,'group_watch':group_value,'rewatch_of':did,'journal_id':journal_id})
                     columns = list(values)
                     cur = db.execute(f"INSERT INTO dramas({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", [values[column] for column in columns])
                     return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
@@ -557,6 +637,14 @@ class Handler(BaseHTTPRequestHandler):
                 value = parse_bool(data.get(field))
                 if value is None: return self.send_json({'error':'Rewatch and group watch must be true or false.'},400)
                 flag_values[field] = value
+            journal_id_value = None
+            if 'journal_id' in data:
+                raw = data.get('journal_id')
+                if raw in (None,''):
+                    journal_id_value = None
+                else:
+                    try: journal_id_value = int(raw)
+                    except (TypeError,ValueError): return self.send_json({'error':'Choose a valid journal.'},400)
             release_year_value = None
             if 'release_year' in data:
                 try: release_year_value = int(data.get('release_year'))
@@ -588,6 +676,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not db.execute('SELECT id FROM dramas WHERE id=?',(did,)).fetchone():
                     return self.send_json({'error':'Drama not found.'},404)
                 previous_poster=db.execute('SELECT poster_file FROM dramas WHERE id=?',(did,)).fetchone()['poster_file'] if 'poster_url' in data else ''
+                if 'journal_id' in data:
+                    if journal_id_value is not None and not db.execute('SELECT id FROM journals WHERE id=?',(journal_id_value,)).fetchone():
+                        return self.send_json({'error':'Choose a valid journal.'},400)
+                    db.execute("UPDATE dramas SET journal_id=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(journal_id_value,did))
                 if title_value is not None:
                     db.execute("UPDATE dramas SET title=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(title_value,did))
                 if text_updates:
