@@ -584,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                     new_id = cur.lastrowid
                     for member in cast_for(db, did):
                         db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order) VALUES(?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order']))
+                    for character in db.execute('SELECT short_form,name,notes,sort_order FROM characters WHERE drama_id=? ORDER BY sort_order,id',(did,)):
+                        db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order']))
                     sync_legacy_cast(db, new_id)
                     return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(new_id,)).fetchone()), 201)
                 if kind in ('characters','plot_points'):
