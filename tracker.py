@@ -432,7 +432,7 @@ def attach_character_names(db, members):
     for member in members: member['characters']=[]
     if not by_id: return members
     placeholders=','.join('?' for _ in by_id)
-    for row in db.execute(f'SELECT cc.cast_member_id,c.name FROM character_cast cc JOIN characters c ON c.id=cc.character_id WHERE cc.cast_member_id IN ({placeholders}) ORDER BY c.sort_order,c.id',(tuple(by_id),)):
+    for row in db.execute(f'SELECT cc.cast_member_id,c.name FROM character_cast cc JOIN characters c ON c.id=cc.character_id WHERE cc.cast_member_id IN ({placeholders}) ORDER BY c.sort_order,c.id',tuple(by_id)):
         by_id[row['cast_member_id']]['characters'].append(row['name'])
     return members
 
