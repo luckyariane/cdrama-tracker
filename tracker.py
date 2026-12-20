@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 import random
+import re
 import secrets
 import socket
 import sqlite3
@@ -58,6 +59,16 @@ CAST_GENDERS = {norm_cast(k): v for k, v in {
 def infer_cast_gender(name):
     return CAST_GENDERS.get(norm_cast(name), '')
 MAX_POSTER_BYTES = 8 * 1024 * 1024
+MOMENT_CATEGORY_CHECKS = (
+    ('Kiss', '💋', re.compile(r'\bkiss(?:es|ed|ing)?\b|\bmake[- ]out\b', re.IGNORECASE)),
+    ('Character death', '💀', re.compile(r'\b(?:die|dies|died|dying|dead|death|killed|kill|murdered|murder|passed away|passes away|pass away|perished|perish)\b', re.IGNORECASE)),
+    ('Kabedon', '🖐️', re.compile(r'\bkabedon\b', re.IGNORECASE)),
+    ('Fight scene', '⚔️', re.compile(r'\b(?:fight|fights|fighting|fought|battle|battles|battling|combat|duel|duels|dueling|attacked|attack|attacks)\b', re.IGNORECASE)),
+    ('Wedding', '💍', re.compile(r'\b(?:wedding|weddings|married|marry|marriage|proposal|proposed)\b', re.IGNORECASE)),
+    ('Made me cry', '💧', re.compile(r'\b(?:cried|crying|tears|sobbed|sobbing|heartbreaking|tearjerker)\b', re.IGNORECASE)),
+    ('Chemistry', '🦋', re.compile(r'\b(?:romantic|flirted|flirting|confessed love|confesses love|fell in love|falling in love|chemistry)\b', re.IGNORECASE)),
+    ('Plot point', '📖', re.compile(r'\b(?:plot twist|revealed that|reveals that|secret identity|hidden identity|uncovered the truth|uncover the truth|clue)\b', re.IGNORECASE)),
+)
 
 
 def parse_bool(raw, default=0):
@@ -112,6 +123,7 @@ def init_db():
           dropped INTEGER NOT NULL DEFAULT 0, dropped_at TEXT,
           rewatch INTEGER NOT NULL DEFAULT 0 CHECK(rewatch IN (0,1)),
           group_watch INTEGER NOT NULL DEFAULT 0 CHECK(group_watch IN (0,1)),
+          mini INTEGER NOT NULL DEFAULT 0 CHECK(mini IN (0,1)),
           rewatch_of INTEGER REFERENCES dramas(id) ON DELETE SET NULL,
           journal_id INTEGER REFERENCES journals(id) ON DELETE SET NULL,
           release_year INTEGER NOT NULL DEFAULT (CAST(strftime('%Y','now') AS INTEGER)),
@@ -124,6 +136,8 @@ def init_db():
           character_rating INTEGER NOT NULL DEFAULT 0 CHECK(character_rating BETWEEN 0 AND 4),
           plot_rating INTEGER NOT NULL DEFAULT 0 CHECK(plot_rating BETWEEN 0 AND 4),
           visuals_rating INTEGER NOT NULL DEFAULT 0 CHECK(visuals_rating BETWEEN 0 AND 4),
+          humour_rating INTEGER NOT NULL DEFAULT 0 CHECK(humour_rating BETWEEN 0 AND 4),
+          angst_rating INTEGER NOT NULL DEFAULT 0 CHECK(angst_rating BETWEEN 0 AND 4),
           hashtags TEXT NOT NULL DEFAULT '',
           genre TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
           cast_1 TEXT NOT NULL DEFAULT '', cast_2 TEXT NOT NULL DEFAULT '',
@@ -141,12 +155,18 @@ def init_db():
           short_form TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
           sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
+        CREATE TABLE IF NOT EXISTS actors (
+          id INTEGER PRIMARY KEY, name TEXT NOT NULL, last_name TEXT NOT NULL DEFAULT '',
+          first_name TEXT NOT NULL DEFAULT '', english_name TEXT NOT NULL DEFAULT '',
+          gender TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS cast_members (
           id INTEGER PRIMARY KEY, drama_id INTEGER NOT NULL REFERENCES dramas(id) ON DELETE CASCADE,
           name TEXT NOT NULL, gender TEXT NOT NULL DEFAULT '',
           in_summary INTEGER NOT NULL DEFAULT 0 CHECK(in_summary IN (0,1)),
           in_journal INTEGER NOT NULL DEFAULT 0 CHECK(in_journal IN (0,1)),
-          sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL
         );
         CREATE TABLE IF NOT EXISTS plot_points (
           id INTEGER PRIMARY KEY, drama_id INTEGER NOT NULL REFERENCES dramas(id) ON DELETE CASCADE,
@@ -195,7 +215,7 @@ def init_db():
             if 'show_rating' in drama_columns:
                 db.execute('UPDATE dramas SET show_score=show_rating*2.0 WHERE show_rating IS NOT NULL')
             drama_columns.add('show_score')
-        for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating'):
+        for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating','humour_rating','angst_rating'):
             if column not in drama_columns:
                 db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} BETWEEN 0 AND 4)')
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
@@ -238,7 +258,7 @@ def init_db():
         for column in ('cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender'):
             if column not in drama_columns:
                 db.execute(f"ALTER TABLE dramas ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
-        for column in ('rewatch','group_watch'):
+        for column in ('rewatch','group_watch','mini'):
             if column not in drama_columns:
                 db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} IN (0,1))')
         if 'rewatch_of' not in drama_columns:
@@ -268,6 +288,33 @@ def init_db():
             db.execute("INSERT INTO schema_meta(key,value) VALUES('cast_migrated','1')")
             for drama_id in [row['id'] for row in db.execute('SELECT id FROM dramas')]:
                 sync_legacy_cast(db, drama_id)
+        cast_columns = {row['name'] for row in db.execute('PRAGMA table_info(cast_members)')}
+        if 'actor_id' not in cast_columns:
+            db.execute('ALTER TABLE cast_members ADD COLUMN actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL')
+        actor_columns = {row['name'] for row in db.execute('PRAGMA table_info(actors)')}
+        for column in ('last_name','first_name','english_name','gender'):
+            if column not in actor_columns:
+                db.execute(f"ALTER TABLE actors ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        for member in db.execute('SELECT id,name FROM cast_members WHERE actor_id IS NULL ORDER BY id').fetchall():
+            name = str(member['name'] or '').strip()
+            if not name: continue
+            actor = db.execute('SELECT id FROM actors WHERE name=? COLLATE NOCASE',(name,)).fetchone()
+            if actor:
+                actor_id = actor['id']
+            else:
+                last_name,first_name=split_actor_name(name)
+                actor_id = db.execute('INSERT INTO actors(name,last_name,first_name) VALUES(?,?,?)',(name,last_name,first_name)).lastrowid
+            db.execute('UPDATE cast_members SET actor_id=? WHERE id=?',(actor_id,member['id']))
+        if not db.execute("SELECT key FROM schema_meta WHERE key='actors_name_parts_migrated'").fetchone():
+            for actor in db.execute("SELECT id,name FROM actors WHERE last_name='' AND first_name='' ").fetchall():
+                last_name,first_name=split_actor_name(actor['name'])
+                db.execute('UPDATE actors SET last_name=?,first_name=? WHERE id=?',(last_name,first_name,actor['id']))
+            db.execute("INSERT INTO schema_meta(key,value) VALUES('actors_name_parts_migrated','1')")
+        for actor in db.execute("SELECT id FROM actors WHERE gender='' ").fetchall():
+            cast_gender=db.execute("SELECT gender,COUNT(*) AS uses FROM cast_members WHERE actor_id=? AND gender IN ('male','female') GROUP BY gender ORDER BY uses DESC LIMIT 1",(actor['id'],)).fetchone()
+            if cast_gender: db.execute('UPDATE actors SET gender=? WHERE id=?',(cast_gender['gender'],actor['id']))
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS actors_name_unique ON actors(name COLLATE NOCASE)')
+        db.execute('CREATE INDEX IF NOT EXISTS cast_members_actor ON cast_members(actor_id)')
         for row in db.execute('SELECT id,cast_1,cast_2,cast_3,cast_4,cast_1_gender,cast_2_gender,cast_3_gender,cast_4_gender FROM dramas'):
             updates = {}
             for index in range(1,5):
@@ -304,6 +351,10 @@ def init_db():
         db.execute('DELETE FROM plot_points')
         db.execute("UPDATE moments SET emoji='🖐️' WHERE emoji='🔵'")
         db.execute("UPDATE moments SET emoji='💋' WHERE emoji IN ('❤️','👄')")
+        db.execute("""CREATE TABLE IF NOT EXISTS moment_validation_reviews (
+          moment_id INTEGER PRIMARY KEY REFERENCES moments(id) ON DELETE CASCADE,
+          reviewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )""")
 
 
 def rowdict(row):
@@ -341,14 +392,34 @@ def latest_journal_id(db):
 
 
 def cast_for(db, drama_id):
-    return [rowdict(r) for r in db.execute('SELECT * FROM cast_members WHERE drama_id=? ORDER BY sort_order,id',(drama_id,))]
+    return [cast_member_dict(r) for r in db.execute('SELECT cm.*,a.last_name,a.first_name,a.english_name,a.gender AS actor_gender FROM cast_members cm LEFT JOIN actors a ON a.id=cm.actor_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,))]
 
 
 def cast_map(db):
     result = {}
-    for row in db.execute('SELECT * FROM cast_members ORDER BY drama_id,sort_order,id'):
-        result.setdefault(row['drama_id'], []).append(rowdict(row))
+    for row in db.execute('SELECT cm.*,a.last_name,a.first_name,a.english_name,a.gender AS actor_gender FROM cast_members cm LEFT JOIN actors a ON a.id=cm.actor_id ORDER BY cm.drama_id,cm.sort_order,cm.id'):
+        result.setdefault(row['drama_id'], []).append(cast_member_dict(row))
     return result
+
+
+def actors_for(db):
+    actors=[rowdict(r) for r in db.execute('SELECT id,name,last_name,first_name,english_name,gender FROM actors ORDER BY last_name COLLATE NOCASE,first_name COLLATE NOCASE,id')]
+    by_id={actor['id']:actor for actor in actors}
+    for actor in actors: actor['shows']=[]
+    for row in db.execute('SELECT cm.actor_id,d.id,d.title FROM cast_members cm JOIN dramas d ON d.id=cm.drama_id WHERE cm.actor_id IS NOT NULL GROUP BY cm.actor_id,d.id ORDER BY d.title COLLATE NOCASE'):
+        by_id[row['actor_id']]['shows'].append({'id':row['id'],'title':row['title']})
+    return actors
+
+
+def cast_member_dict(row):
+    item=rowdict(row)
+    if not item['gender']: item['gender']=item.get('actor_gender') or ''
+    return item
+
+
+def split_actor_name(name):
+    parts=str(name or '').strip().split(None,1)
+    return (parts[0],parts[1] if len(parts)>1 else '') if parts else ('','')
 
 
 def attach_cast(db, items):
@@ -394,6 +465,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/api/actors':
+            with connect() as db:
+                return self.send_json(actors_for(db))
+        if path == '/api/validation':
+            with connect() as db:
+                rows = db.execute("""SELECT m.id,m.drama_id,d.title,m.episode,m.emoji,m.text,m.created_at
+                  FROM moments m JOIN dramas d ON d.id=m.drama_id
+                  LEFT JOIN moment_validation_reviews r ON r.moment_id=m.id
+                  WHERE r.moment_id IS NULL
+                  ORDER BY d.title COLLATE NOCASE,(m.episode IS NULL),m.episode DESC,m.created_at DESC,m.id DESC""").fetchall()
+            findings=[]
+            for row in rows:
+                suggestions=[{'label':label,'emoji':emoji} for label,emoji,pattern in MOMENT_CATEGORY_CHECKS
+                             if row['emoji'] != emoji and pattern.search(row['text'])]
+                if suggestions:
+                    finding=rowdict(row)
+                    finding['suggestions']=suggestions
+                    findings.append(finding)
+            return self.send_json(findings)
         if path == '/api/journals':
             with connect() as db:
                 rows = db.execute('SELECT id,name,color,year FROM journals ORDER BY year DESC,id DESC').fetchall()
@@ -449,6 +539,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         data = self.body()
+        validation_parts=path.strip('/').split('/')
+        if len(validation_parts)==4 and validation_parts[:2]==['api','validation'] and validation_parts[3]=='reviewed':
+            try: moment_id=int(validation_parts[2])
+            except ValueError: return self.send_json({'error':'Moment not found.'},404)
+            with connect() as db:
+                if not db.execute('SELECT id FROM moments WHERE id=?',(moment_id,)).fetchone():
+                    return self.send_json({'error':'Moment not found.'},404)
+                db.execute('INSERT OR IGNORE INTO moment_validation_reviews(moment_id) VALUES(?)',(moment_id,))
+            return self.send_json({'ok':True})
         if path == '/api/journals':
             name = str(data.get('color','')).strip()
             if name not in JOURNAL_COLORS: return self.send_json({'error':'Choose a journal color from the list.'},400)
@@ -575,7 +674,7 @@ class Handler(BaseHTTPRequestHandler):
                         except (TypeError,ValueError): return self.send_json({'error':'Choose a valid journal.'},400)
                         if not db.execute('SELECT id FROM journals WHERE id=?',(journal_id,)).fetchone():
                             return self.send_json({'error':'Choose a valid journal.'},400)
-                    copied = ('url','color_theme','episode_count','release_year','genre','notes','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url')
+                    copied = ('url','color_theme','episode_count','release_year','genre','notes','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url','mini')
                     values = {column: source[column] for column in copied}
                     values.update({'title':title,'episode':episode,'show_score':score_value,
                       'completed_at':f'{end_date} 00:00:00.000' if score_value is not None else None,
@@ -585,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
                     cur = db.execute(f"INSERT INTO dramas({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", [values[column] for column in columns])
                     new_id = cur.lastrowid
                     for member in cast_for(db, did):
-                        db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order) VALUES(?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order']))
+                        db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id) VALUES(?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id']))
                     for character in db.execute('SELECT short_form,name,notes,sort_order FROM characters WHERE drama_id=? ORDER BY sort_order,id',(did,)):
                         db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order']))
                     sync_legacy_cast(db, new_id)
@@ -609,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
                     text = str(data.get('text','')).strip(); emoji = str(data.get('emoji','📖'))
                     rating = int(data.get('rating',0))
                     if not text: return self.send_json({'error':'Please add a note.'},400)
-                    if emoji not in ('📖','💋','🦋','💍','🖐️','⚔️','💀','💧','📄') or rating not in range(0,5): return self.send_json({'error':'Invalid selection.'},400)
+                    if emoji not in ('📖','💋','🦋','💍','🖐️','⚔️','💀','💧','💭','📄','boxed-t') or rating not in range(0,5): return self.send_json({'error':'Invalid selection.'},400)
                     drama = db.execute('SELECT episode,rewatch_of FROM dramas WHERE id=?',(did,)).fetchone()
                     ep = None if emoji == '📄' else max(0, int(data.get('episode',drama['episode'])))
                     rewatch_added = parse_bool(data.get('rewatch_added'))
@@ -643,6 +742,48 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parts = urlparse(self.path).path.strip('/').split('/')
+        if parts == ['api','actors']:
+            data = self.body()
+            entries = data.get('actors')
+            if not isinstance(entries,list): return self.send_json({'error':'Actors must be a list.'},400)
+            cleaned=[]; seen_ids=set()
+            for entry in entries:
+                if not isinstance(entry,dict): return self.send_json({'error':'Invalid actor entry.'},400)
+                try: actor_id=int(entry.get('id'))
+                except (TypeError,ValueError): return self.send_json({'error':'Invalid actor.'},400)
+                if actor_id in seen_ids: return self.send_json({'error':'Each actor can only appear once.'},400)
+                seen_ids.add(actor_id)
+                last_name=str(entry.get('last_name') or '').strip()
+                first_name=str(entry.get('first_name') or '').strip()
+                english_name=str(entry.get('english_name') or '').strip()
+                name=' '.join(part for part in (last_name,first_name) if part)
+                if not name: return self.send_json({'error':'Enter a last name or a first name for each actor.'},400)
+                if len(last_name)>100 or len(first_name)>100 or len(english_name)>120:
+                    return self.send_json({'error':'Actor names must be 100 characters or fewer and English names 120 characters or fewer.'},400)
+                gender=str(entry.get('gender') or '').strip().lower()
+                if gender not in ('','male','female'): return self.send_json({'error':'Gender must be male, female, or blank.'},400)
+                cleaned.append((actor_id,name,last_name,first_name,english_name,gender))
+            with connect() as db:
+                all_actors={row['id']:row['name'] for row in db.execute('SELECT id,name FROM actors')}
+                if any(actor_id not in all_actors for actor_id, *_ in cleaned):
+                    return self.send_json({'error':'One or more actors could not be found.'},404)
+                final_names=dict(all_actors)
+                for actor_id,name,*_ in cleaned: final_names[actor_id]=name
+                seen_names=set()
+                for name in final_names.values():
+                    key=name.casefold()
+                    if key in seen_names: return self.send_json({'error':f'An actor named "{name}" already exists.'},400)
+                    seen_names.add(key)
+                for actor_id, *_ in cleaned:
+                    db.execute('UPDATE actors SET name=? WHERE id=?',(f'__actor_update_{actor_id}_{secrets.token_hex(8)}__',actor_id))
+                affected=set()
+                for actor_id,name,last_name,first_name,english_name,gender in cleaned:
+                    db.execute('UPDATE actors SET name=?,last_name=?,first_name=?,english_name=?,gender=? WHERE id=?',(name,last_name,first_name,english_name,gender,actor_id))
+                    db.execute('UPDATE cast_members SET name=? WHERE actor_id=?',(name,actor_id))
+                    db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(gender,actor_id))
+                    affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor_id,)))
+                for drama_id in affected: sync_legacy_cast(db,drama_id)
+                return self.send_json(actors_for(db))
         if len(parts) == 3 and parts[:2] == ['api','dramas']:
             try: did = int(parts[2])
             except ValueError: return self.send_json({'error':'Not found'},404)
@@ -694,11 +835,11 @@ class Handler(BaseHTTPRequestHandler):
                     raw = raw.strip().lower() in ('1','true','yes')
                 dropped_value = 1 if raw else 0
             flag_values = {}
-            for field in ('rewatch','group_watch'):
+            for field in ('rewatch','group_watch','mini'):
                 if field not in data:
                     continue
                 value = parse_bool(data.get(field))
-                if value is None: return self.send_json({'error':'Rewatch and group watch must be true or false.'},400)
+                if value is None: return self.send_json({'error':'Rewatch, group watch, and mini tags must be true or false.'},400)
                 flag_values[field] = value
             journal_id_value = None
             if 'journal_id' in data:
@@ -729,7 +870,7 @@ class Handler(BaseHTTPRequestHandler):
                     except (TypeError,ValueError): return self.send_json({'error':'Choose a rating from 0.0 to 10.0.'},400)
                     if not 0 <= score_value <= 10: return self.send_json({'error':'Choose a rating from 0.0 to 10.0.'},400)
             category_values = {}
-            for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating'):
+            for column in ('romance_rating','butterfly_rating','action_rating','angry_rating','character_rating','plot_rating','visuals_rating','humour_rating','angst_rating'):
                 if column in data:
                     try: value = int(data[column])
                     except (TypeError,ValueError): return self.send_json({'error':'Category ratings must be from 0 to 4.'},400)
@@ -779,23 +920,44 @@ class Handler(BaseHTTPRequestHandler):
             for entry in entries:
                 if not isinstance(entry, dict): return self.send_json({'error':'Invalid cast entry.'},400)
                 name = str(entry.get('name','') or '').strip()
-                if not name or len(name)>100: return self.send_json({'error':'Actor names must be 100 characters or fewer.'},400)
+                raw_actor_id=entry.get('actor_id')
+                try: actor_id=int(raw_actor_id) if raw_actor_id not in (None,'') else None
+                except (TypeError,ValueError): return self.send_json({'error':'Choose an existing actor or enter a new actor name.'},400)
+                if (not actor_id and not name) or len(name)>100: return self.send_json({'error':'Actor names must be 100 characters or fewer.'},400)
                 gender = str(entry.get('gender','') or '').strip().lower()
                 if gender and gender not in ('male','female'): return self.send_json({'error':'Actor gender must be male, female, or blank.'},400)
-                if not gender: gender = infer_cast_gender(name)
+                if not gender and name: gender = infer_cast_gender(name)
                 in_summary = parse_bool(entry.get('in_summary'),0)
                 in_journal = parse_bool(entry.get('in_journal'),0)
                 if in_summary is None or in_journal is None: return self.send_json({'error':'Cast flags must be true or false.'},400)
                 summary_count += in_summary
-                cleaned.append((name,gender,in_summary,in_journal))
+                cleaned.append((actor_id,name,gender,in_summary,in_journal))
             if summary_count > 4: return self.send_json({'error':'Choose no more than 4 actors for the summary card.'},400)
             with connect() as db:
                 if not db.execute('SELECT id FROM dramas WHERE id=?',(did,)).fetchone():
                     return self.send_json({'error':'Drama not found.'},404)
+                for actor_id,*_ in cleaned:
+                    if actor_id and not db.execute('SELECT id FROM actors WHERE id=?',(actor_id,)).fetchone():
+                        return self.send_json({'error':'Choose a valid existing actor.'},400)
                 db.execute('DELETE FROM cast_members WHERE drama_id=?',(did,))
-                for position,(name,gender,in_summary,in_journal) in enumerate(cleaned):
-                    db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order) VALUES(?,?,?,?,?,?)',(did,name,gender,in_summary,in_journal,position))
+                affected=set()
+                for position,(actor_id,name,gender,in_summary,in_journal) in enumerate(cleaned):
+                    if actor_id:
+                        actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
+                    else:
+                        actor=db.execute('SELECT id,name,gender FROM actors WHERE name=? COLLATE NOCASE',(name,)).fetchone()
+                        if not actor:
+                            last_name,first_name=split_actor_name(name)
+                            actor_id=db.execute('INSERT INTO actors(name,last_name,first_name,gender) VALUES(?,?,?,?)',(name,last_name,first_name,gender or infer_cast_gender(name))).lastrowid
+                            actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
+                    actor_gender=gender or actor['gender'] or infer_cast_gender(actor['name'])
+                    if actor_gender and actor['gender']!=actor_gender:
+                        db.execute('UPDATE actors SET gender=? WHERE id=?',(actor_gender,actor['id']))
+                        db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(actor_gender,actor['id']))
+                        affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor['id'],)))
+                    db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id) VALUES(?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id']))
                 sync_legacy_cast(db, did)
+                for other_id in affected-{did}: sync_legacy_cast(db,other_id)
                 db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))
                 return self.send_json(cast_for(db, did))
         if len(parts) != 5 or parts[:2] != ['api','dramas'] or parts[3] not in ('characters','moments'):
@@ -819,7 +981,7 @@ class Handler(BaseHTTPRequestHandler):
                 emoji = str(data.get('emoji',moment['emoji']))
                 try: rating = int(data.get('rating',moment['rating']))
                 except (TypeError,ValueError): return self.send_json({'error':'Hit value must be from 0 to 4.'},400)
-                allowed = ('📖','💋','🦋','💍','🖐️','⚔️','💀','💧','📄')
+                allowed = ('📖','💋','🦋','💍','🖐️','⚔️','💀','💧','💭','📄','boxed-t')
                 if not text: return self.send_json({'error':'Please add a note.'},400)
                 if emoji not in allowed or rating not in range(0,5): return self.send_json({'error':'Invalid moment selection.'},400)
                 if emoji == '📄':
