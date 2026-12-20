@@ -405,11 +405,11 @@ def characters_for(db, drama_id):
     for item in characters:
         item['cast_member_ids']=[]
         item['cast_members']=[]
-    for row in db.execute('SELECT cc.character_id,cm.id AS cast_member_id,cm.actor_id,cm.name FROM character_cast cc JOIN cast_members cm ON cm.id=cc.cast_member_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,)):
+    for row in db.execute('SELECT cc.character_id,cm.id AS cast_member_id,cm.actor_id,cm.name,a.english_name FROM character_cast cc JOIN cast_members cm ON cm.id=cc.cast_member_id LEFT JOIN actors a ON a.id=cm.actor_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,)):
         item=by_id.get(row['character_id'])
         if item:
             item['cast_member_ids'].append(row['cast_member_id'])
-            item['cast_members'].append({'id':row['cast_member_id'],'actor_id':row['actor_id'],'name':row['name']})
+            item['cast_members'].append({'id':row['cast_member_id'],'actor_id':row['actor_id'],'name':row['name'],'english_name':row['english_name'] or ''})
     return characters
 
 
