@@ -166,7 +166,8 @@ def init_db():
           in_summary INTEGER NOT NULL DEFAULT 0 CHECK(in_summary IN (0,1)),
           in_journal INTEGER NOT NULL DEFAULT 0 CHECK(in_journal IN (0,1)),
           sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')),
-          actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL
+          actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL,
+          role_type TEXT NOT NULL DEFAULT 'main' CHECK(role_type IN ('main','support','guest'))
         );
         CREATE TABLE IF NOT EXISTS plot_points (
           id INTEGER PRIMARY KEY, drama_id INTEGER NOT NULL REFERENCES dramas(id) ON DELETE CASCADE,
@@ -291,6 +292,8 @@ def init_db():
         cast_columns = {row['name'] for row in db.execute('PRAGMA table_info(cast_members)')}
         if 'actor_id' not in cast_columns:
             db.execute('ALTER TABLE cast_members ADD COLUMN actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL')
+        if 'role_type' not in cast_columns:
+            db.execute("ALTER TABLE cast_members ADD COLUMN role_type TEXT NOT NULL DEFAULT 'main' CHECK(role_type IN ('main','support','guest'))")
         actor_columns = {row['name'] for row in db.execute('PRAGMA table_info(actors)')}
         for column in ('last_name','first_name','english_name','gender'):
             if column not in actor_columns:
@@ -406,8 +409,8 @@ def actors_for(db):
     actors=[rowdict(r) for r in db.execute('SELECT id,name,last_name,first_name,english_name,gender FROM actors ORDER BY last_name COLLATE NOCASE,first_name COLLATE NOCASE,id')]
     by_id={actor['id']:actor for actor in actors}
     for actor in actors: actor['shows']=[]
-    for row in db.execute('SELECT cm.actor_id,d.id,d.title FROM cast_members cm JOIN dramas d ON d.id=cm.drama_id WHERE cm.actor_id IS NOT NULL GROUP BY cm.actor_id,d.id ORDER BY d.title COLLATE NOCASE'):
-        by_id[row['actor_id']]['shows'].append({'id':row['id'],'title':row['title']})
+    for row in db.execute('SELECT cm.actor_id,d.id,d.title,cm.role_type FROM cast_members cm JOIN dramas d ON d.id=cm.drama_id WHERE cm.actor_id IS NOT NULL GROUP BY cm.actor_id,d.id,cm.role_type ORDER BY d.title COLLATE NOCASE'):
+        by_id[row['actor_id']]['shows'].append({'id':row['id'],'title':row['title'],'role_type':row['role_type']})
     return actors
 
 
@@ -684,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                     cur = db.execute(f"INSERT INTO dramas({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", [values[column] for column in columns])
                     new_id = cur.lastrowid
                     for member in cast_for(db, did):
-                        db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id) VALUES(?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id']))
+                        db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id'],member['role_type']))
                     for character in db.execute('SELECT short_form,name,notes,sort_order FROM characters WHERE drama_id=? ORDER BY sort_order,id',(did,)):
                         db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order']))
                     sync_legacy_cast(db, new_id)
@@ -927,11 +930,13 @@ class Handler(BaseHTTPRequestHandler):
                 gender = str(entry.get('gender','') or '').strip().lower()
                 if gender and gender not in ('male','female'): return self.send_json({'error':'Actor gender must be male, female, or blank.'},400)
                 if not gender and name: gender = infer_cast_gender(name)
+                role_type = str(entry.get('role_type','main') or 'main').strip().lower()
+                if role_type not in ('main','support','guest'): return self.send_json({'error':'Role type must be main, support, or guest.'},400)
                 in_summary = parse_bool(entry.get('in_summary'),0)
                 in_journal = parse_bool(entry.get('in_journal'),0)
                 if in_summary is None or in_journal is None: return self.send_json({'error':'Cast flags must be true or false.'},400)
                 summary_count += in_summary
-                cleaned.append((actor_id,name,gender,in_summary,in_journal))
+                cleaned.append((actor_id,name,gender,in_summary,in_journal,role_type))
             if summary_count > 4: return self.send_json({'error':'Choose no more than 4 actors for the summary card.'},400)
             with connect() as db:
                 if not db.execute('SELECT id FROM dramas WHERE id=?',(did,)).fetchone():
@@ -941,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({'error':'Choose a valid existing actor.'},400)
                 db.execute('DELETE FROM cast_members WHERE drama_id=?',(did,))
                 affected=set()
-                for position,(actor_id,name,gender,in_summary,in_journal) in enumerate(cleaned):
+                for position,(actor_id,name,gender,in_summary,in_journal,role_type) in enumerate(cleaned):
                     if actor_id:
                         actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
                     else:
@@ -955,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute('UPDATE actors SET gender=? WHERE id=?',(actor_gender,actor['id']))
                         db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(actor_gender,actor['id']))
                         affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor['id'],)))
-                    db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id) VALUES(?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id']))
+                    db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id'],role_type))
                 sync_legacy_cast(db, did)
                 for other_id in affected-{did}: sync_legacy_cast(db,other_id)
                 db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))

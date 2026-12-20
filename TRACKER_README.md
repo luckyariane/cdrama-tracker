@@ -15,3 +15,5 @@ The app uses only Python's standard library and SQLite; it does not need the Scr
 ## Data and privacy
 
 The app listens on this computer's network interfaces and writes its database to `data/cdrama_tracker.sqlite3`. To open it on another device on the same home network, visit `http://<computer-ip>:8765`, replacing `<computer-ip>` with this computer's local network address. Back up the `data` folder and the `posters` folder to preserve or move your journal and uploaded images. Deleting a drama from the watchlist also deletes its associated journal entries and uploaded poster. Add and Edit show share a full page with the same show fields. Rate show opens its own page for the show score and emoji ratings. Existing posters are labeled beside the upload control.
+
+Each cast member can be tagged Main, Support, or Guest for that show. Actor pages group shows by role, and equal-count actor rankings prefer more Main roles, then Support roles, then Guest roles.
