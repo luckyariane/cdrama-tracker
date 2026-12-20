@@ -321,7 +321,7 @@ def init_db():
         for actor in db.execute("SELECT id FROM actors WHERE gender='' ").fetchall():
             cast_gender=db.execute("SELECT gender,COUNT(*) AS uses FROM cast_members WHERE actor_id=? AND gender IN ('male','female') GROUP BY gender ORDER BY uses DESC LIMIT 1",(actor['id'],)).fetchone()
             if cast_gender: db.execute('UPDATE actors SET gender=? WHERE id=?',(cast_gender['gender'],actor['id']))
-        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS actors_name_unique ON actors(name COLLATE NOCASE)')
+        db.execute('DROP INDEX IF EXISTS actors_name_unique')
         db.execute('CREATE INDEX IF NOT EXISTS cast_members_actor ON cast_members(actor_id)')
         for row in db.execute('SELECT id,cast_1,cast_2,cast_3,cast_4,cast_1_gender,cast_2_gender,cast_3_gender,cast_4_gender FROM dramas'):
             updates = {}
@@ -823,13 +823,6 @@ class Handler(BaseHTTPRequestHandler):
                 all_actors={row['id']:row['name'] for row in db.execute('SELECT id,name FROM actors')}
                 if any(actor_id not in all_actors for actor_id, *_ in cleaned):
                     return self.send_json({'error':'One or more actors could not be found.'},404)
-                final_names=dict(all_actors)
-                for actor_id,name,*_ in cleaned: final_names[actor_id]=name
-                seen_names=set()
-                for name in final_names.values():
-                    key=name.casefold()
-                    if key in seen_names: return self.send_json({'error':f'An actor named "{name}" already exists.'},400)
-                    seen_names.add(key)
                 for actor_id, *_ in cleaned:
                     db.execute('UPDATE actors SET name=? WHERE id=?',(f'__actor_update_{actor_id}_{secrets.token_hex(8)}__',actor_id))
                 affected=set()
@@ -1005,11 +998,9 @@ class Handler(BaseHTTPRequestHandler):
                     if actor_id:
                         actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
                     else:
-                        actor=db.execute('SELECT id,name,gender FROM actors WHERE name=? COLLATE NOCASE',(name,)).fetchone()
-                        if not actor:
-                            last_name,first_name=split_actor_name(name)
-                            actor_id=db.execute('INSERT INTO actors(name,last_name,first_name,gender) VALUES(?,?,?,?)',(name,last_name,first_name,gender or infer_cast_gender(name))).lastrowid
-                            actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
+                        last_name,first_name=split_actor_name(name)
+                        actor_id=db.execute('INSERT INTO actors(name,last_name,first_name,gender) VALUES(?,?,?,?)',(name,last_name,first_name,gender or infer_cast_gender(name))).lastrowid
+                        actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
                     actor_gender=gender or actor['gender'] or infer_cast_gender(actor['name'])
                     if actor_gender and actor['gender']!=actor_gender:
                         db.execute('UPDATE actors SET gender=? WHERE id=?',(actor_gender,actor['id']))
