@@ -169,6 +169,11 @@ def init_db():
           actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL,
           role_type TEXT NOT NULL DEFAULT 'main' CHECK(role_type IN ('main','support','guest'))
         );
+        CREATE TABLE IF NOT EXISTS character_cast (
+          character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+          cast_member_id INTEGER NOT NULL REFERENCES cast_members(id) ON DELETE CASCADE,
+          PRIMARY KEY(character_id,cast_member_id)
+        );
         CREATE TABLE IF NOT EXISTS plot_points (
           id INTEGER PRIMARY KEY, drama_id INTEGER NOT NULL REFERENCES dramas(id) ON DELETE CASCADE,
           text TEXT NOT NULL, episode INTEGER NOT NULL DEFAULT 0,
@@ -394,14 +399,54 @@ def latest_journal_id(db):
     return row['id'] if row else None
 
 
+def characters_for(db, drama_id):
+    characters=[rowdict(row) for row in db.execute('SELECT * FROM characters WHERE drama_id=? ORDER BY sort_order,id',(drama_id,))]
+    by_id={item['id']:item for item in characters}
+    for item in characters:
+        item['cast_member_ids']=[]
+        item['cast_members']=[]
+    for row in db.execute('SELECT cc.character_id,cm.id AS cast_member_id,cm.actor_id,cm.name FROM character_cast cc JOIN cast_members cm ON cm.id=cc.cast_member_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,)):
+        item=by_id.get(row['character_id'])
+        if item:
+            item['cast_member_ids'].append(row['cast_member_id'])
+            item['cast_members'].append({'id':row['cast_member_id'],'actor_id':row['actor_id'],'name':row['name']})
+    return characters
+
+
+def checked_character_cast_ids(db, drama_id, values):
+    if values is None: return []
+    if not isinstance(values,list): raise ValueError('Choose cast members from this show.')
+    result=[]
+    for value in values:
+        try: cast_id=int(value)
+        except (TypeError,ValueError): raise ValueError('Choose valid cast members from this show.')
+        if cast_id in result: continue
+        if not db.execute('SELECT id FROM cast_members WHERE id=? AND drama_id=?',(cast_id,drama_id)).fetchone():
+            raise ValueError('Choose cast members from this show.')
+        result.append(cast_id)
+    return result
+
+
+def attach_character_names(db, members):
+    by_id={member['id']:member for member in members}
+    for member in members: member['characters']=[]
+    if not by_id: return members
+    placeholders=','.join('?' for _ in by_id)
+    for row in db.execute(f'SELECT cc.cast_member_id,c.name FROM character_cast cc JOIN characters c ON c.id=cc.character_id WHERE cc.cast_member_id IN ({placeholders}) ORDER BY c.sort_order,c.id',(tuple(by_id),)):
+        by_id[row['cast_member_id']]['characters'].append(row['name'])
+    return members
+
+
 def cast_for(db, drama_id):
-    return [cast_member_dict(r) for r in db.execute('SELECT cm.*,a.last_name,a.first_name,a.english_name,a.gender AS actor_gender FROM cast_members cm LEFT JOIN actors a ON a.id=cm.actor_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,))]
+    members=[cast_member_dict(row) for row in db.execute('SELECT cm.*,a.last_name,a.first_name,a.english_name,a.gender AS actor_gender FROM cast_members cm LEFT JOIN actors a ON a.id=cm.actor_id WHERE cm.drama_id=? ORDER BY cm.sort_order,cm.id',(drama_id,))]
+    return attach_character_names(db,members)
 
 
 def cast_map(db):
-    result = {}
+    result={}
     for row in db.execute('SELECT cm.*,a.last_name,a.first_name,a.english_name,a.gender AS actor_gender FROM cast_members cm LEFT JOIN actors a ON a.id=cm.actor_id ORDER BY cm.drama_id,cm.sort_order,cm.id'):
-        result.setdefault(row['drama_id'], []).append(cast_member_dict(row))
+        result.setdefault(row['drama_id'],[]).append(cast_member_dict(row))
+    for members in result.values(): attach_character_names(db,members)
     return result
 
 
@@ -507,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = rowdict(drama)
                 result['journal'] = journal_for(db, drama['journal_id'])
                 result['cast'] = cast_for(db, drama_id)
-                result['characters'] = [rowdict(r) for r in db.execute('SELECT * FROM characters WHERE drama_id=? ORDER BY sort_order,id', (drama_id,))]
+                result['characters'] = characters_for(db,drama_id)
                 result['moments'] = [rowdict(r) for r in db.execute('SELECT * FROM moments WHERE drama_id=? ORDER BY (episode IS NULL) ASC, episode DESC, created_at DESC, id DESC', (drama_id,))]
                 result['rewatch_source'] = None
                 if drama['rewatch_of']:
@@ -686,10 +731,15 @@ class Handler(BaseHTTPRequestHandler):
                     columns = list(values)
                     cur = db.execute(f"INSERT INTO dramas({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", [values[column] for column in columns])
                     new_id = cur.lastrowid
+                    cloned_cast_by_id={}
                     for member in cast_for(db, did):
-                        db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id'],member['role_type']))
-                    for character in db.execute('SELECT short_form,name,notes,sort_order FROM characters WHERE drama_id=? ORDER BY sort_order,id',(did,)):
-                        db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order']))
+                        cloned_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id'],member['role_type'])).lastrowid
+                        cloned_cast_by_id[member['id']]=cloned_id
+                    for character in characters_for(db,did):
+                        cloned_character_id=db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order'])).lastrowid
+                        for old_cast_id in character['cast_member_ids']:
+                            cloned_cast_id=cloned_cast_by_id.get(old_cast_id)
+                            if cloned_cast_id: db.execute('INSERT INTO character_cast(character_id,cast_member_id) VALUES(?,?)',(cloned_character_id,cloned_cast_id))
                     sync_legacy_cast(db, new_id)
                     return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(new_id,)).fetchone()), 201)
                 if kind in ('characters','plot_points'):
@@ -703,8 +753,11 @@ class Handler(BaseHTTPRequestHandler):
                         short_form=str(data.get('short_form','')).strip()
                         notes=str(data.get('notes','')).strip()
                         if len(short_form)>4: return self.send_json({'error':'Short form must be 4 characters or fewer.'},400)
+                        try: cast_ids=checked_character_cast_ids(db,did,data.get('cast_member_ids',[]))
+                        except ValueError as error: return self.send_json({'error':str(error)},400)
                         position=db.execute('SELECT coalesce(max(sort_order),-1)+1 AS next FROM characters WHERE drama_id=?',(did,)).fetchone()['next']
-                        db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(did,short_form,value,notes,position))
+                        character_id=db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(did,short_form,value,notes,position)).lastrowid
+                        db.executemany('INSERT INTO character_cast(character_id,cast_member_id) VALUES(?,?)',[(character_id,cast_id) for cast_id in cast_ids])
                     db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))
                     return self.send_json({'ok':True},201)
                 if kind == 'moments':
@@ -944,8 +997,10 @@ class Handler(BaseHTTPRequestHandler):
                 for actor_id,*_ in cleaned:
                     if actor_id and not db.execute('SELECT id FROM actors WHERE id=?',(actor_id,)).fetchone():
                         return self.send_json({'error':'Choose a valid existing actor.'},400)
+                existing_character_links=[(row['character_id'],row['actor_id'],row['name'].casefold()) for row in db.execute('SELECT cc.character_id,cm.actor_id,cm.name FROM character_cast cc JOIN cast_members cm ON cm.id=cc.cast_member_id WHERE cm.drama_id=?',(did,))]
                 db.execute('DELETE FROM cast_members WHERE drama_id=?',(did,))
                 affected=set()
+                new_cast_by_actor={}
                 for position,(actor_id,name,gender,in_summary,in_journal,role_type) in enumerate(cleaned):
                     if actor_id:
                         actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
@@ -960,7 +1015,12 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute('UPDATE actors SET gender=? WHERE id=?',(actor_gender,actor['id']))
                         db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(actor_gender,actor['id']))
                         affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor['id'],)))
-                    db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id'],role_type))
+                    new_cast_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id'],role_type)).lastrowid
+                    new_cast_by_actor[actor['id']]=new_cast_id
+                    new_cast_by_actor[actor['name'].casefold()]=new_cast_id
+                for character_id,actor_id,actor_name in existing_character_links:
+                    new_cast_id=new_cast_by_actor.get(actor_id) or new_cast_by_actor.get(actor_name)
+                    if new_cast_id: db.execute('INSERT OR IGNORE INTO character_cast(character_id,cast_member_id) VALUES(?,?)',(character_id,new_cast_id))
                 sync_legacy_cast(db, did)
                 for other_id in affected-{did}: sync_legacy_cast(db,other_id)
                 db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))
@@ -977,8 +1037,14 @@ class Handler(BaseHTTPRequestHandler):
                 short_form=str(data.get('short_form','')).strip()
                 notes=str(data.get('notes','')).strip()
                 if len(short_form)>4: return self.send_json({'error':'Short form must be 4 characters or fewer.'},400)
+                if 'cast_member_ids' in data:
+                    try: cast_ids=checked_character_cast_ids(db,did,data.get('cast_member_ids'))
+                    except ValueError as error: return self.send_json({'error':str(error)},400)
                 result = db.execute('UPDATE characters SET short_form=?,name=?,notes=? WHERE id=? AND drama_id=?',(short_form,name,notes,item_id,did))
                 if not result.rowcount: return self.send_json({'error':'Character not found.'},404)
+                if 'cast_member_ids' in data:
+                    db.execute('DELETE FROM character_cast WHERE character_id=?',(item_id,))
+                    db.executemany('INSERT INTO character_cast(character_id,cast_member_id) VALUES(?,?)',[(item_id,cast_id) for cast_id in cast_ids])
             else:
                 moment = db.execute('SELECT * FROM moments WHERE id=? AND drama_id=?',(item_id,did)).fetchone()
                 if not moment: return self.send_json({'error':'Moment not found.'},404)
