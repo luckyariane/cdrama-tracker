@@ -9,6 +9,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import unicodedata
 from datetime import date
 from urllib.parse import urlparse
 
@@ -24,6 +25,18 @@ GENRES = ('Fantasy','Historical','Modern','Republican','Non-CDrama')
 JOURNAL_COLORS = {'Blue':'#4b78a8','Purple':'#8b63b6','Pink':'#d36d9c','Teal':'#2f9d94','Amber':'#d39a45','Red':'#c95f5f','Green':'#669b6f','Slate':'#758397'}
 SEED_JOURNALS = (('Blue',2023,1),('Purple',2024,2),('Pink',2025,3),('Teal',2026,4))
 MAX_CAST_MEMBERS = 100
+def slugify(title):
+    plain = unicodedata.normalize('NFKD', str(title)).encode('ascii', 'ignore').decode().lower()
+    return re.sub(r'[^a-z0-9]+', '-', plain).strip('-') or 'show'
+
+def unique_drama_slug(db, title):
+    base = slugify(title)
+    candidate = base
+    suffix = 2
+    while db.execute('SELECT 1 FROM dramas WHERE lower(slug)=lower(?)', (candidate,)).fetchone():
+        candidate = f'{base}-{suffix}'
+        suffix += 1
+    return candidate
 def norm_cast(name):
     return ''.join(ch for ch in str(name).lower() if ch.isalnum())
 CAST_GENDERS = {norm_cast(k): v for k, v in {
@@ -118,7 +131,7 @@ def init_db():
           UNIQUE(name,year)
         );
         CREATE TABLE IF NOT EXISTS dramas (
-          id INTEGER PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
+          id INTEGER PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
           episode INTEGER NOT NULL DEFAULT 0, color_theme INTEGER NOT NULL DEFAULT 0,
           dropped INTEGER NOT NULL DEFAULT 0, dropped_at TEXT,
           rewatch INTEGER NOT NULL DEFAULT 0 CHECK(rewatch IN (0,1)),
@@ -213,6 +226,17 @@ def init_db():
                 for position,character_id in enumerate(character_ids):
                     db.execute('UPDATE characters SET sort_order=? WHERE id=?',(position,character_id))
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
+        if 'slug' not in drama_columns:
+            db.execute("ALTER TABLE dramas ADD COLUMN slug TEXT NOT NULL DEFAULT ''")
+        used_slugs = set()
+        for drama in db.execute('SELECT id,title,slug FROM dramas ORDER BY id').fetchall():
+            slug = drama['slug']
+            if not slug or slug.lower() in used_slugs:
+                slug = unique_drama_slug(db, drama['title'])
+                db.execute('UPDATE dramas SET slug=? WHERE id=?', (slug, drama['id']))
+            used_slugs.add(slug.lower())
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS drama_slug_unique ON dramas(slug COLLATE NOCASE)')
+        drama_columns.add('slug')
         if 'episode_count' not in drama_columns:
             db.execute('ALTER TABLE dramas ADD COLUMN episode_count INTEGER CHECK(episode_count BETWEEN 1 AND 9999)')
             drama_columns.add('episode_count')
@@ -518,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(actors_for(db))
         if path == '/api/validation':
             with connect() as db:
-                rows = db.execute("""SELECT m.id,m.drama_id,d.title,m.episode,m.emoji,m.text,m.created_at
+                rows = db.execute("""SELECT m.id,m.drama_id,d.title,d.slug,m.episode,m.emoji,m.text,m.created_at
                   FROM moments m JOIN dramas d ON d.id=m.drama_id
                   LEFT JOIN moment_validation_reviews r ON r.moment_id=m.id
                   WHERE r.moment_id IS NULL
@@ -556,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
                 result['moments'] = [rowdict(r) for r in db.execute('SELECT * FROM moments WHERE drama_id=? ORDER BY (episode IS NULL) ASC, episode DESC, created_at DESC, id DESC', (drama_id,))]
                 result['rewatch_source'] = None
                 if drama['rewatch_of']:
-                    source = db.execute('SELECT id,title FROM dramas WHERE id=?', (drama['rewatch_of'],)).fetchone()
+                    source = db.execute('SELECT id,title,slug FROM dramas WHERE id=?', (drama['rewatch_of'],)).fetchone()
                     if source:
                         result['rewatch_source'] = rowdict(source)
                         inherited = db.execute("""SELECT * FROM moments
@@ -569,6 +593,9 @@ class Handler(BaseHTTPRequestHandler):
                 result['progress_activity'] = [rowdict(r) for r in db.execute('SELECT * FROM progress_activity WHERE drama_id=? ORDER BY id DESC', (drama_id,))]
             return self.send_json(result)
         if path == '/' or path == '/index.html':
+            data = (ROOT / 'tracker.html').read_bytes()
+            self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(data))); self.end_headers(); return self.wfile.write(data)
+        if re.fullmatch(r'/[a-z0-9]+(?:-[a-z0-9]+)*(?:/(?:tracking|summary))?/?', path):
             data = (ROOT / 'tracker.html').read_bytes()
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(data))); self.end_headers(); return self.wfile.write(data)
         if path == '/style.css' or path == '/app.js':
@@ -651,7 +678,8 @@ class Handler(BaseHTTPRequestHandler):
                 available = [theme for theme in range(THEME_COUNT) if theme not in used]
                 theme = random.choice(available or list(range(THEME_COUNT)))
                 journal_id = latest_journal_id(db)
-                cur = db.execute("INSERT INTO dramas(title,url,color_theme,episode_count,watch_start_date,release_year,genre,journal_id) VALUES(?,?,?,?,?,?,?,?)", (title, url, theme, episode_count, start_date, release_year, genre, journal_id))
+                slug = unique_drama_slug(db, title)
+                cur = db.execute("INSERT INTO dramas(title,slug,url,color_theme,episode_count,watch_start_date,release_year,genre,journal_id) VALUES(?,?,?,?,?,?,?,?,?)", (title, slug, url, theme, episode_count, start_date, release_year, genre, journal_id))
                 return self.send_json(rowdict(db.execute('SELECT * FROM dramas WHERE id=?',(cur.lastrowid,)).fetchone()), 201)
             parts = path.strip('/').split('/')
             if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'dramas':
@@ -724,7 +752,7 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send_json({'error':'Choose a valid journal.'},400)
                     copied = ('url','color_theme','episode_count','release_year','genre','notes','cast_1','cast_2','cast_3','cast_4','cast_1_gender','cast_2_gender','cast_3_gender','cast_4_gender','poster_url','mini')
                     values = {column: source[column] for column in copied}
-                    values.update({'title':title,'episode':episode,'show_score':score_value,
+                    values.update({'title':title,'slug':unique_drama_slug(db, title),'episode':episode,'show_score':score_value,
                       'completed_at':f'{end_date} 00:00:00.000' if score_value is not None else None,
                       'watch_start_date':start_date,'watch_end_date':end_date,
                       'rewatch':1,'group_watch':group_value,'rewatch_of':did,'journal_id':journal_id})
