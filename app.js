@@ -439,7 +439,6 @@ async function render(){
   const hash=location.hash,pathMatch=location.pathname.match(/^\/([^/]+)(?:\/(tracking|summary))?\/?$/),match=hash.match(/^#drama\/(\d+)(?:\/(tracking|summary))?$/),editorMatch=hash.match(/^#show-editor\/(new|edit)(?:\/(\d+))?(?:\?return=([^&]+))?$/),rateMatch=hash.match(/^#show-rate\/(\d+)$/),actorMatch=hash.match(/^#actor\/(\d+)$/),summaryAnnual=hash.match(/^#home\/summary\/annual(?:\/(\d{4}))?$/),summaryJournal=hash.match(/^#home\/summary\/journal(?:\/(\d+|none))?$/),managementActor=hash==='#home/management/actors',managementValidate=hash==='#home/management/validate',legacyAnnual=hash.match(/^#annual(?:\/(\d{4}))?$/),legacyJournal=hash.match(/^#journal(?:\/(\d+|none))?$/),libraryMatch=hash.match(/^#library\/(completed|dropped)$/);
   try{
     if(match)await detail(match[1],match[2]);
-    else if(pathMatch){const dramas=await api('/dramas'),drama=dramas.find(item=>item.slug===decodeURIComponent(pathMatch[1]));if(drama)await detail(drama.id,pathMatch[2]);else await home()}
     else if(actorMatch)await actorPage(actorMatch[1]);
     else if(editorMatch)await showEditorPage(editorMatch[1],editorMatch[2],editorMatch[3]?decodeURIComponent(editorMatch[3]):null);
     else if(rateMatch)await rateShowPage(rateMatch[1]);
@@ -451,6 +450,7 @@ async function render(){
     else if(legacyAnnual)await annual(legacyAnnual[1]);
     else if(legacyJournal)await journalStats(legacyJournal[1]);
     else if(libraryMatch)await library(libraryMatch[1]);
+    else if(pathMatch){const dramas=await api('/dramas'),drama=dramas.find(item=>item.slug===decodeURIComponent(pathMatch[1]));if(drama)await detail(drama.id,pathMatch[2]);else await home()}
     else await home();
   }catch(e){app.innerHTML=`<div class="empty-home">This page could not be found. <a href="#">Return to your watchlist</a></div>`}
 }
