@@ -26,7 +26,7 @@ PORT = 8765
 def tmdb_token():
     token = os.environ.get('TMDB_READ_ACCESS_TOKEN', '').strip()
     if token: return token
-    config = DATA_DIR / 'tmdb_token.txt'
+    config = ROOT / 'tmdb_token.txt'
     return config.read_text(encoding='utf-8').strip() if config.is_file() else ''
 
 def tmdb_request(url, headers=None, limit=8*1024*1024):
@@ -578,7 +578,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/tmdb/search':
             query = dict(parse_qsl(urlparse(self.path).query)).get('query','').strip()[:120]
             token = tmdb_token()
-            if not token: return self.send_json({'error':'Set TMDB_READ_ACCESS_TOKEN or add data/tmdb_token.txt first.'},400)
+            if not token: return self.send_json({'error':'Set TMDB_READ_ACCESS_TOKEN or add tmdb_token.txt in the project folder first.'},400)
             if not query: return self.send_json({'error':'Enter a show title first.'},400)
             try:
                 payload=json.loads(tmdb_request('https://api.themoviedb.org/3/search/tv?'+urlencode({'query':query}), {'Authorization':'Bearer '+token,'Accept':'application/json'}, 2*1024*1024))
