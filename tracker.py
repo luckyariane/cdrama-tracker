@@ -171,6 +171,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS actors (
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, last_name TEXT NOT NULL DEFAULT '',
           first_name TEXT NOT NULL DEFAULT '', english_name TEXT NOT NULL DEFAULT '',
+          nickname TEXT NOT NULL DEFAULT '', alt_names TEXT NOT NULL DEFAULT '',
           gender TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS cast_members (
@@ -328,9 +329,27 @@ def init_db():
         if 'role_type' not in cast_columns:
             db.execute("ALTER TABLE cast_members ADD COLUMN role_type TEXT NOT NULL DEFAULT 'main' CHECK(role_type IN ('main','support','guest'))")
         actor_columns = {row['name'] for row in db.execute('PRAGMA table_info(actors)')}
-        for column in ('last_name','first_name','english_name','gender'):
+        for column in ('last_name','first_name','english_name','gender','nickname','alt_names'):
             if column not in actor_columns:
                 db.execute(f"ALTER TABLE actors ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        if not db.execute("SELECT 1 FROM schema_meta WHERE key='actor_aliases_migrated'").fetchone():
+            for actor in db.execute('SELECT id,english_name,nickname,alt_names FROM actors').fetchall():
+                english=actor['english_name'] or ''
+                nicknames=[]
+                def take_nickname(match):
+                    nicknames.append(match.group(1).strip())
+                    return ''
+                english=re.sub(r'[“"]([^“”"]+)[”"]',take_nickname,english)
+                alternatives=[]
+                def take_alternative(match):
+                    alternatives.append(match.group(1).strip())
+                    return ''
+                english=re.sub(r'\(([^()]+)\)',take_alternative,english)
+                def merge_alias(existing, additions):
+                    return '; '.join(dict.fromkeys(part for part in [existing,*additions] if part))
+                db.execute('UPDATE actors SET english_name=?,nickname=?,alt_names=? WHERE id=?',
+                    (english.strip(' ,;'),merge_alias(actor['nickname'],nicknames),merge_alias(actor['alt_names'],alternatives),actor['id']))
+            db.execute("INSERT INTO schema_meta(key,value) VALUES('actor_aliases_migrated','1')")
         for member in db.execute('SELECT id,name FROM cast_members WHERE actor_id IS NULL ORDER BY id').fetchall():
             name = str(member['name'] or '').strip()
             if not name: continue
@@ -479,7 +498,7 @@ def cast_map(db):
 
 
 def actors_for(db):
-    actors=[rowdict(r) for r in db.execute('SELECT id,name,last_name,first_name,english_name,gender FROM actors ORDER BY last_name COLLATE NOCASE,first_name COLLATE NOCASE,id')]
+    actors=[rowdict(r) for r in db.execute('SELECT id,name,last_name,first_name,english_name,nickname,alt_names,gender FROM actors ORDER BY last_name COLLATE NOCASE,first_name COLLATE NOCASE,id')]
     by_id={actor['id']:actor for actor in actors}
     for actor in actors: actor['shows']=[]
     for row in db.execute('SELECT cm.actor_id,d.id,d.title,cm.role_type FROM cast_members cm JOIN dramas d ON d.id=cm.drama_id WHERE cm.actor_id IS NOT NULL GROUP BY cm.actor_id,d.id,cm.role_type ORDER BY d.title COLLATE NOCASE'):
@@ -618,6 +637,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         data = self.body()
+        if path == '/api/actors':
+            last_name=str(data.get('last_name') or '').strip()
+            first_name=str(data.get('first_name') or '').strip()
+            english_name=str(data.get('english_name') or '').strip()
+            nickname=str(data.get('nickname') or '').strip()
+            alt_names=str(data.get('alt_names') or '').strip()
+            gender=str(data.get('gender') or '').strip().lower()
+            name=' '.join(part for part in (last_name,first_name) if part)
+            if not name: return self.send_json({'error':'Enter a last name or first name.'},400)
+            if max(len(last_name),len(first_name))>100 or max(len(english_name),len(nickname),len(alt_names))>120:
+                return self.send_json({'error':'Name fields exceed the allowed length.'},400)
+            if gender not in ('','male','female'): return self.send_json({'error':'Invalid gender.'},400)
+            with connect() as db:
+                cur=db.execute('INSERT INTO actors(name,last_name,first_name,english_name,nickname,alt_names,gender) VALUES(?,?,?,?,?,?,?)',
+                    (name,last_name,first_name,english_name,nickname,alt_names,gender))
+                return self.send_json({'id':cur.lastrowid},201)
         validation_parts=path.strip('/').split('/')
         if len(validation_parts)==4 and validation_parts[:2]==['api','validation'] and validation_parts[3]=='reviewed':
             try: moment_id=int(validation_parts[2])
@@ -844,13 +879,15 @@ class Handler(BaseHTTPRequestHandler):
                 last_name=str(entry.get('last_name') or '').strip()
                 first_name=str(entry.get('first_name') or '').strip()
                 english_name=str(entry.get('english_name') or '').strip()
+                nickname=str(entry.get('nickname') or '').strip()
+                alt_names=str(entry.get('alt_names') or '').strip()
                 name=' '.join(part for part in (last_name,first_name) if part)
                 if not name: return self.send_json({'error':'Enter a last name or a first name for each actor.'},400)
-                if len(last_name)>100 or len(first_name)>100 or len(english_name)>120:
+                if len(last_name)>100 or len(first_name)>100 or max(len(english_name),len(nickname),len(alt_names))>120:
                     return self.send_json({'error':'Actor names must be 100 characters or fewer and English names 120 characters or fewer.'},400)
                 gender=str(entry.get('gender') or '').strip().lower()
                 if gender not in ('','male','female'): return self.send_json({'error':'Gender must be male, female, or blank.'},400)
-                cleaned.append((actor_id,name,last_name,first_name,english_name,gender))
+                cleaned.append((actor_id,name,last_name,first_name,english_name,nickname,alt_names,gender))
             with connect() as db:
                 all_actors={row['id']:row['name'] for row in db.execute('SELECT id,name FROM actors')}
                 if any(actor_id not in all_actors for actor_id, *_ in cleaned):
@@ -858,8 +895,8 @@ class Handler(BaseHTTPRequestHandler):
                 for actor_id, *_ in cleaned:
                     db.execute('UPDATE actors SET name=? WHERE id=?',(f'__actor_update_{actor_id}_{secrets.token_hex(8)}__',actor_id))
                 affected=set()
-                for actor_id,name,last_name,first_name,english_name,gender in cleaned:
-                    db.execute('UPDATE actors SET name=?,last_name=?,first_name=?,english_name=?,gender=? WHERE id=?',(name,last_name,first_name,english_name,gender,actor_id))
+                for actor_id,name,last_name,first_name,english_name,nickname,alt_names,gender in cleaned:
+                    db.execute('UPDATE actors SET name=?,last_name=?,first_name=?,english_name=?,nickname=?,alt_names=?,gender=? WHERE id=?',(name,last_name,first_name,english_name,nickname,alt_names,gender,actor_id))
                     db.execute('UPDATE cast_members SET name=? WHERE actor_id=?',(name,actor_id))
                     db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(gender,actor_id))
                     affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor_id,)))

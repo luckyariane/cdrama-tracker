@@ -22,3 +22,5 @@ Characters can be linked to multiple cast members, and each actor can play multi
 Show pages use stable, name-based URLs, for example `/love-of-the-divine-tree/tracking` and `/love-of-the-divine-tree/summary`. Duplicate slugs are numbered (`-2`, `-3`, etc.), including rewatches with the same title. Renaming a show keeps its existing URL.
 
 In Edit show, unchecking Card or Journal stops that option from being checked automatically for subsequently added actors in that show. The two defaults stop independently and the choice is saved with the show.
+
+Actor management includes a form to add actors directly. Nickname and Alt name(s) can be edited alongside the English name. On the first startup after this change, names in quotation marks in the English name field move to Nickname, and names in parentheses move to Alt name(s).
