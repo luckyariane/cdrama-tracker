@@ -226,6 +226,10 @@ def init_db():
                 for position,character_id in enumerate(character_ids):
                     db.execute('UPDATE characters SET sort_order=? WHERE id=?',(position,character_id))
         drama_columns = {row['name'] for row in db.execute('PRAGMA table_info(dramas)')}
+        for column in ('card_defaults_stopped','journal_defaults_stopped'):
+            if column not in drama_columns:
+                db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} IN (0,1))')
+                drama_columns.add(column)
         if 'slug' not in drama_columns:
             db.execute("ALTER TABLE dramas ADD COLUMN slug TEXT NOT NULL DEFAULT ''")
         used_slugs = set()
@@ -1012,9 +1016,17 @@ class Handler(BaseHTTPRequestHandler):
                 summary_count += in_summary
                 cleaned.append((actor_id,name,gender,in_summary,in_journal,role_type))
             if summary_count > 4: return self.send_json({'error':'Choose no more than 4 actors for the summary card.'},400)
+            default_stops = {}
+            for field in ('card_defaults_stopped','journal_defaults_stopped'):
+                if field in data:
+                    value = parse_bool(data[field])
+                    if value is None: return self.send_json({'error':'Invalid cast default setting.'},400)
+                    default_stops[field] = value
             with connect() as db:
                 if not db.execute('SELECT id FROM dramas WHERE id=?',(did,)).fetchone():
                     return self.send_json({'error':'Drama not found.'},404)
+                for field, value in default_stops.items():
+                    if value: db.execute(f'UPDATE dramas SET {field}=1 WHERE id=?',(did,))
                 for actor_id,*_ in cleaned:
                     if actor_id and not db.execute('SELECT id FROM actors WHERE id=?',(actor_id,)).fetchone():
                         return self.send_json({'error':'Choose a valid existing actor.'},400)
