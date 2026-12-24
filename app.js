@@ -99,7 +99,7 @@ function bindDramaCards(dramas){
   document.querySelectorAll('[data-menu]').forEach(button=>button.onclick=e=>{e.stopPropagation();const menu=document.querySelector(`[data-dropdown="${button.dataset.menu}"]`);document.querySelectorAll('.card-dropdown').forEach(other=>{if(other!==menu)other.hidden=true});menu.hidden=!menu.hidden});
   document.querySelectorAll('[data-action]').forEach(button=>button.onclick=async e=>{e.stopPropagation();const id=Number(button.dataset.id),d=dramas.find(item=>item.id===id),action=button.dataset.action;if(!d)return;try{if(action==='edit')await editDrama(id,d);if(action==='rate')rateDrama(id,d.title,d.show_score,d);if(action==='drop'&&confirm(`Drop "${d.title}"? It will move to Dropped without a rating.`)){await api(`/dramas/${id}`,{method:'PUT',body:JSON.stringify({dropped:true})});showToast('Show dropped');render()}if(action==='resume'){await api(`/dramas/${id}`,{method:'PUT',body:JSON.stringify({dropped:false})});showToast('Show back to watching');render()}if(action==='rewatch'||action==='group'||action==='mini'){const field={rewatch:'rewatch',group:'group_watch',mini:'mini'}[action],label={rewatch:'Rewatch',group:'Group watch',mini:'Mini'}[action],enabled=!Boolean(d[field]);await api(`/dramas/${id}`,{method:'PUT',body:JSON.stringify({[field]:enabled})});showToast(`${label} ${enabled?'marked':'unmarked'}`);render()}if(action==='fork')forkRewatch(id,d);if(action==='delete'&&confirm('Delete this drama and all its journal entries?')){await api(`/dramas/${id}`,{method:'DELETE'});showToast('Drama deleted');render()}}catch(err){showToast(err.message)}});
 }
-function editDrama(id){location.hash=`#show-editor/edit/${id}`}
+function editDrama(id){const returnTo=/^#library\/(completed|dropped)$/.test(location.hash)?location.hash:'';location.hash=`#show-editor/edit/${id}${returnTo?'?return='+encodeURIComponent(returnTo):''}`}
 function rateDrama(id){location.hash=`#show-rate/${id}`}
 async function rateShowPage(id){
   app.classList.remove('detail-view');
@@ -114,7 +114,7 @@ async function showEditorPage(mode,id,returnTo){
   app.classList.remove('detail-view');
   const [journals,actors,drama]=await Promise.all([api('/journals'),api('/actors'),mode==='new'?Promise.resolve(null):api(`/dramas/${id}`)]);
   const initial=drama||{title:'',episode:0,episode_count:'',release_year:currentYear(),genre:'',notes:'',rewatch:false,group_watch:false,mini:false,journal_id:journals[0]?.id??null,url:'',poster_url:'',poster_file:'',watch_start_date:today(),watch_end_date:'',show_score:null,color_theme:Math.floor(Math.random()*themes.length),cast:[]};
-  const legacyReturn=/^#drama\/\d+\/(tracking|summary)$/.exec(returnTo||''),returnView=['tracking','summary'].includes(returnTo)?returnTo:legacyReturn?.[1],returnHash=returnView&&id?showPath(initial,returnView):'/#home/shows';
+  const legacyReturn=/^#drama\/\d+\/(tracking|summary)$/.exec(returnTo||''),returnView=['tracking','summary'].includes(returnTo)?returnTo:legacyReturn?.[1],libraryReturn=/^#library\/(completed|dropped)$/.test(returnTo||'')?'/'+returnTo:null,returnHash=libraryReturn||(returnView&&id?showPath(initial,returnView):'/#home/shows');
   let selectedTheme=Number(initial.color_theme)||0;
   const castList=Array.isArray(initial.cast)?initial.cast:[1,2,3,4].map(n=>({name:initial[`cast_${n}`],gender:initial[`cast_${n}_gender`],in_summary:true,in_journal:true})).filter(c=>c.name);
   const title=mode==='new'?'Add a show':'Edit show';
