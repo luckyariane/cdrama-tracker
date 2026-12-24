@@ -24,3 +24,5 @@ Show pages use stable, name-based URLs, for example `/love-of-the-divine-tree/tr
 In Edit show, unchecking Card or Journal stops that option from being checked automatically for subsequently added actors in that show. The two defaults stop independently and the choice is saved with the show.
 
 Actor management includes a form to add actors directly. Nickname and Alt name(s) can be edited alongside the English name. On the first startup after this change, names in quotation marks in the English name field move to Nickname, and names in parentheses move to Alt name(s).
+
+To use Find posters in Edit show, set the `TMDB_READ_ACCESS_TOKEN` environment variable for the server or put the token in `data/tmdb_token.txt`. Restart the server after configuring it. Search by title, select a preview, then save the show to download the image into `posters/`. TMDB search requires internet access. This product uses the TMDB API but is not endorsed or certified by TMDB.

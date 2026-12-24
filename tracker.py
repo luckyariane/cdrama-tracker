@@ -10,6 +10,10 @@ import secrets
 import socket
 import sqlite3
 import unicodedata
+import os
+from urllib.request import Request, urlopen
+from urllib.error import URLError
+from urllib.parse import urlencode, parse_qsl
 from datetime import date
 from urllib.parse import urlparse
 
@@ -19,6 +23,17 @@ DB = DATA_DIR / "cdrama_tracker.sqlite3"
 LEGACY_DB = ROOT / "cdrama_tracker.sqlite3"
 POSTER_DIR = ROOT / "posters"
 PORT = 8765
+def tmdb_token():
+    token = os.environ.get('TMDB_READ_ACCESS_TOKEN', '').strip()
+    if token: return token
+    config = DATA_DIR / 'tmdb_token.txt'
+    return config.read_text(encoding='utf-8').strip() if config.is_file() else ''
+
+def tmdb_request(url, headers=None, limit=8*1024*1024):
+    with urlopen(Request(url, headers=headers or {}), timeout=15) as response:
+        content = response.read(limit + 1)
+        if len(content)>limit: raise ValueError('TMDB response is too large.')
+        return content
 THEME_COUNT = 8
 POSTER_TYPES = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}
 GENRES = ('Fantasy','Historical','Modern','Republican','Non-CDrama')
@@ -560,6 +575,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == '/api/tmdb/search':
+            query = dict(parse_qsl(urlparse(self.path).query)).get('query','').strip()[:120]
+            token = tmdb_token()
+            if not token: return self.send_json({'error':'Set TMDB_READ_ACCESS_TOKEN or add data/tmdb_token.txt first.'},400)
+            if not query: return self.send_json({'error':'Enter a show title first.'},400)
+            try:
+                payload=json.loads(tmdb_request('https://api.themoviedb.org/3/search/tv?'+urlencode({'query':query}), {'Authorization':'Bearer '+token,'Accept':'application/json'}, 2*1024*1024))
+            except (URLError, ValueError, OSError):
+                return self.send_json({'error':'TMDB search failed. Check the token and internet connection.'},502)
+            results=[{'title':item.get('name',''),'original_title':item.get('original_name',''),'year':str(item.get('first_air_date') or '')[:4], 'poster_path':item['poster_path']} for item in payload.get('results',[]) if re.fullmatch(r'/[A-Za-z0-9_.-]+',str(item.get('poster_path') or ''))]
+            return self.send_json(results)
         if path == '/api/actors':
             with connect() as db:
                 return self.send_json(actors_for(db))
@@ -726,6 +752,23 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError: return self.send_json({'error':'Not found'},404)
                 if not db.execute('SELECT id FROM dramas WHERE id=?',(did,)).fetchone(): return self.send_json({'error':'Not found'},404)
                 kind = parts[3]
+                if kind == 'tmdb-poster':
+                    image_path=str(data.get('poster_path') or '')
+                    if not re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)',image_path,re.IGNORECASE):
+                        return self.send_json({'error':'Invalid TMDB poster.'},400)
+                    try: image=tmdb_request('https://image.tmdb.org/t/p/w780'+image_path)
+                    except (URLError, ValueError, OSError): return self.send_json({'error':'Could not download the TMDB poster.'},502)
+                    extension=image_path.rsplit('.',1)[1].lower()
+                    signatures={'jpg':image.startswith(b'\xff\xd8\xff'),'jpeg':image.startswith(b'\xff\xd8\xff'),'png':image.startswith(b'\x89PNG\r\n\x1a\n'),'webp':image.startswith(b'RIFF') and image[8:12]==b'WEBP'}
+                    if not signatures[extension]: return self.send_json({'error':'TMDB did not return a supported image.'},502)
+                    POSTER_DIR.mkdir(parents=True,exist_ok=True)
+                    filename=f'drama_{did}_{secrets.token_hex(10)}.{extension}'
+                    (POSTER_DIR/filename).write_bytes(image)
+                    previous=db.execute('SELECT poster_file FROM dramas WHERE id=?',(did,)).fetchone()['poster_file']
+                    poster_file='/posters/'+filename
+                    db.execute("UPDATE dramas SET poster_file=?,poster_url='',updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(poster_file,did))
+                    remove_saved_poster(previous)
+                    return self.send_json({'poster_file':poster_file})
                 if kind == 'poster-upload':
                     content_type=str(data.get('content_type','')).lower().split(';',1)[0].strip()
                     filename_hint=str(data.get('filename','')).lower()
