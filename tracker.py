@@ -246,6 +246,12 @@ def init_db():
             if column not in drama_columns:
                 db.execute(f'ALTER TABLE dramas ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0 CHECK({column} IN (0,1))')
                 drama_columns.add(column)
+        if 'journal_space' not in drama_columns:
+            db.execute("ALTER TABLE dramas ADD COLUMN journal_space TEXT NOT NULL DEFAULT ''")
+        cast_columns = {row['name'] for row in db.execute('PRAGMA table_info(cast_members)')}
+        if 'photo_size' not in cast_columns:
+            db.execute("ALTER TABLE cast_members ADD COLUMN photo_size TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE cast_members SET photo_size='small' WHERE in_journal=1")
         if 'slug' not in drama_columns:
             db.execute("ALTER TABLE dramas ADD COLUMN slug TEXT NOT NULL DEFAULT ''")
         used_slugs = set()
@@ -854,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
                     new_id = cur.lastrowid
                     cloned_cast_by_id={}
                     for member in cast_for(db, did):
-                        cloned_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id'],member['role_type'])).lastrowid
+                        cloned_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type,photo_size) VALUES(?,?,?,?,?,?,?,?,?)',(new_id,member['name'],member['gender'],member['in_summary'],member['in_journal'],member['sort_order'],member['actor_id'],member['role_type'],member['photo_size'])).lastrowid
                         cloned_cast_by_id[member['id']]=cloned_id
                     for character in characters_for(db,did):
                         cloned_character_id=db.execute('INSERT INTO characters(drama_id,short_form,name,notes,sort_order) VALUES(?,?,?,?,?)',(new_id,character['short_form'],character['name'],character['notes'],character['sort_order'])).lastrowid
@@ -965,6 +971,11 @@ class Handler(BaseHTTPRequestHandler):
                 title_value = str(data.get('title','')).strip()
                 if not title_value: return self.send_json({'error':'Please enter a show name.'},400)
             text_updates = {}
+            if 'journal_space' in data:
+                space=str(data.get('journal_space') or '')
+                if space not in ('','2 pages','1 page','half page','quarter page','3/4 page'):
+                    return self.send_json({'error':'Choose a valid journal space.'},400)
+                text_updates['journal_space']=space
             for field, limit in (('genre',100),('notes',1000),('cast_1',100),('cast_2',100),('cast_3',100),('cast_4',100)):
                 if field in data:
                     value=str(data.get(field) or '').strip()
@@ -1105,7 +1116,9 @@ class Handler(BaseHTTPRequestHandler):
                 in_journal = parse_bool(entry.get('in_journal'),0)
                 if in_summary is None or in_journal is None: return self.send_json({'error':'Cast flags must be true or false.'},400)
                 summary_count += in_summary
-                cleaned.append((actor_id,name,gender,in_summary,in_journal,role_type))
+                photo_size=str(entry.get('photo_size') or ('small' if in_journal else ''))
+                if photo_size not in ('','big','small'): return self.send_json({'error':'Choose a valid photo size.'},400)
+                cleaned.append((actor_id,name,gender,in_summary,in_journal,role_type,photo_size if in_journal else ''))
             if summary_count > 4: return self.send_json({'error':'Choose no more than 4 actors for the summary card.'},400)
             default_stops = {}
             for field in ('card_defaults_stopped','journal_defaults_stopped'):
@@ -1125,7 +1138,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM cast_members WHERE drama_id=?',(did,))
                 affected=set()
                 new_cast_by_actor={}
-                for position,(actor_id,name,gender,in_summary,in_journal,role_type) in enumerate(cleaned):
+                for position,(actor_id,name,gender,in_summary,in_journal,role_type,photo_size) in enumerate(cleaned):
                     if actor_id:
                         actor=db.execute('SELECT id,name,gender FROM actors WHERE id=?',(actor_id,)).fetchone()
                     else:
@@ -1137,7 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute('UPDATE actors SET gender=? WHERE id=?',(actor_gender,actor['id']))
                         db.execute('UPDATE cast_members SET gender=? WHERE actor_id=?',(actor_gender,actor['id']))
                         affected.update(row['drama_id'] for row in db.execute('SELECT DISTINCT drama_id FROM cast_members WHERE actor_id=?',(actor['id'],)))
-                    new_cast_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type) VALUES(?,?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id'],role_type)).lastrowid
+                    new_cast_id=db.execute('INSERT INTO cast_members(drama_id,name,gender,in_summary,in_journal,sort_order,actor_id,role_type,photo_size) VALUES(?,?,?,?,?,?,?,?,?)',(did,actor['name'],actor_gender,in_summary,in_journal,position,actor['id'],role_type,photo_size)).lastrowid
                     new_cast_by_actor[actor['id']]=new_cast_id
                     new_cast_by_actor[actor['name'].casefold()]=new_cast_id
                 for character_id,actor_id,actor_name in existing_character_links:

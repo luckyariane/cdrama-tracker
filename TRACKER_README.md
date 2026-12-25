@@ -26,3 +26,5 @@ In Edit show, unchecking Card or Journal stops that option from being checked au
 Actor management includes a form to add actors directly. Nickname and Alt name(s) can be edited alongside the English name. On the first startup after this change, names in quotation marks in the English name field move to Nickname, and names in parentheses move to Alt name(s).
 
 To use Find posters in Edit show, set the `TMDB_READ_ACCESS_TOKEN` environment variable for the server or put the token in `tmdb_token.txt` in the project folder, beside `tracker.py`. The token file is excluded from Git and kept outside the data backup folder. Restart the server after configuring it. Search by title, select a show to browse its alternate posters, select a poster, then save the show to download the image into `posters/`. TMDB search requires internet access. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+Rate show and Edit show include Journal space. Cast members checked for Journal can be assigned a big or small photo. Existing checked cast members default to small until edited. Journal summary counts photos for completed shows in the selected journal.
