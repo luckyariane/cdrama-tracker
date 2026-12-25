@@ -116,3 +116,5 @@ body.dark-mode{--paper:#17151b;--card:#211e26;--ink:#eeeaf2;--muted:#aca5b4;--li
 .tmdb-poster-heading{grid-column:1/-1;display:flex;align-items:center;gap:12px;color:var(--ink)}
 
 .actor-page-head .actor-english-name{font:600 23px "Playfair Display",serif;color:var(--ink);margin:0 0 8px}.actor-page-head .actor-alias{font-size:14px;line-height:1.6}.actor-alias b{color:var(--ink);margin-right:5px}
+
+.actor-page-head .actor-english-name{font:700 28px "DM Sans",sans-serif;color:var(--green);letter-spacing:-.8px;margin:9px 0 0}.actor-page-head h1{margin:3px 0 9px}
