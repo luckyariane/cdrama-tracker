@@ -263,14 +263,14 @@ async function annual(year){
   const options=[...years].sort().reverse();
   const activeYear=year&&/^\d{4}$/.test(year)?year:currentYear;
   const yearly=dramas.filter(d=>yearOf(d)===activeYear);
-  const completed=yearly.filter(d=>d.show_score!=null),dropped=yearly.filter(d=>d.show_score==null&&d.dropped),ended=completed.concat(dropped);
-  const rankedCompleted=completed.filter(d=>!d.rewatch_of),rankedEnded=ended.filter(d=>!d.rewatch_of);
+  const completed=yearly.filter(d=>d.show_score!=null),dropped=yearly.filter(d=>d.show_score==null&&d.dropped);
+  const rankedCompleted=completed.filter(d=>!d.rewatch_of);
   const sameYearCompleted=completed.filter(d=>Number(d.release_year)===Number(activeYear)),sameYearCount=sameYearCompleted.length;
   const rewatchShows=completed.filter(d=>d.rewatch),rewatchCount=rewatchShows.length,groupShows=completed.filter(d=>d.group_watch),groupWatchCount=groupShows.length;
   const genreShows=new Map();
   for(const d of completed) for(const genre of genresOf(d)){const list=genreShows.get(genre)||[];list.push(d);genreShows.set(genre,list);}
   const genreRows=[...genreShows.entries()].sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0]));
-  const {actors,actresses,extraActors,extraActresses}=rankedCast(rankedEnded);
+  const {actors,actresses,extraActors,extraActresses}=rankedCast(rankedCompleted);
   const topRated=rankedCompleted.filter(d=>Number(d.show_score)>=9&&Number(d.release_year)===Number(activeYear)).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
   const bestByGenre=new Map();
   for(const d of rankedCompleted.filter(d=>Number(d.release_year)===Number(activeYear))){
