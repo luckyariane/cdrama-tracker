@@ -594,7 +594,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload=json.loads(tmdb_request(f'https://api.themoviedb.org/3/tv/{series_id}/images', {'Authorization':'Bearer '+token,'Accept':'application/json'}, 4*1024*1024))
             except (URLError, ValueError, OSError): return self.send_json({'error':'Could not load alternate TMDB posters.'},502)
-            posters=[{'poster_path':p['file_path'],'language':p.get('iso_639_1') or ''} for p in payload.get('posters',[]) if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)',str(p.get('file_path') or ''),re.IGNORECASE)]
+            posters=[{'poster_path':p['file_path'],'language':p['iso_639_1']} for p in payload.get('posters',[]) if p.get('iso_639_1') in ('en','zh') and re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)',str(p.get('file_path') or ''),re.IGNORECASE)]
+            posters.sort(key=lambda poster: poster['language'] != 'en')
             return self.send_json(posters)
         if path == '/api/actors':
             with connect() as db:
