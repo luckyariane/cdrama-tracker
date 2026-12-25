@@ -584,8 +584,18 @@ class Handler(BaseHTTPRequestHandler):
                 payload=json.loads(tmdb_request('https://api.themoviedb.org/3/search/tv?'+urlencode({'query':query}), {'Authorization':'Bearer '+token,'Accept':'application/json'}, 2*1024*1024))
             except (URLError, ValueError, OSError):
                 return self.send_json({'error':'TMDB search failed. Check the token and internet connection.'},502)
-            results=[{'title':item.get('name',''),'original_title':item.get('original_name',''),'year':str(item.get('first_air_date') or '')[:4], 'poster_path':item['poster_path']} for item in payload.get('results',[]) if re.fullmatch(r'/[A-Za-z0-9_.-]+',str(item.get('poster_path') or ''))]
+            results=[{'id':item['id'],'title':item.get('name',''),'original_title':item.get('original_name',''),'year':str(item.get('first_air_date') or '')[:4], 'poster_path':item['poster_path']} for item in payload.get('results',[]) if isinstance(item.get('id'),int) and re.fullmatch(r'/[A-Za-z0-9_.-]+',str(item.get('poster_path') or ''))]
             return self.send_json(results)
+        if path == '/api/tmdb/posters':
+            series_id=dict(parse_qsl(urlparse(self.path).query)).get('id','')
+            token=tmdb_token()
+            if not series_id.isdecimal(): return self.send_json({'error':'Invalid TMDB show ID.'},400)
+            if not token: return self.send_json({'error':'Set the TMDB read access token first.'},400)
+            try:
+                payload=json.loads(tmdb_request(f'https://api.themoviedb.org/3/tv/{series_id}/images', {'Authorization':'Bearer '+token,'Accept':'application/json'}, 4*1024*1024))
+            except (URLError, ValueError, OSError): return self.send_json({'error':'Could not load alternate TMDB posters.'},502)
+            posters=[{'poster_path':p['file_path'],'language':p.get('iso_639_1') or ''} for p in payload.get('posters',[]) if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)',str(p.get('file_path') or ''),re.IGNORECASE)]
+            return self.send_json(posters)
         if path == '/api/actors':
             with connect() as db:
                 return self.send_json(actors_for(db))
