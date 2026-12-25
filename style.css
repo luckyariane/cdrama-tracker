@@ -114,3 +114,5 @@ body.dark-mode{--paper:#17151b;--card:#211e26;--ink:#eeeaf2;--muted:#aca5b4;--li
 .tmdb-search-row{display:flex;gap:8px}.tmdb-search-row .text-input{flex:1;min-width:0}.tmdb-results{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:10px;margin-top:10px;font-size:12px;color:var(--muted)}.tmdb-result{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:5px;cursor:pointer;text-align:left}.tmdb-result img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:5px}.tmdb-result span,.tmdb-result small{display:block;padding:3px}.tmdb-result.selected{border:2px solid var(--green);box-shadow:0 0 0 2px var(--green)}
 
 .tmdb-poster-heading{grid-column:1/-1;display:flex;align-items:center;gap:12px;color:var(--ink)}
+
+.actor-page-head .actor-english-name{font:600 23px "Playfair Display",serif;color:var(--ink);margin:0 0 8px}.actor-page-head .actor-alias{font-size:14px;line-height:1.6}.actor-alias b{color:var(--ink);margin-right:5px}
