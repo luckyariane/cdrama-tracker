@@ -22,6 +22,7 @@ DATA_DIR = ROOT / "data"
 DB = DATA_DIR / "cdrama_tracker.sqlite3"
 LEGACY_DB = ROOT / "cdrama_tracker.sqlite3"
 POSTER_DIR = ROOT / "posters"
+JOURNALS_DIR = ROOT / "journals"
 PORT = 8765
 def tmdb_token():
     token = os.environ.get('TMDB_READ_ACCESS_TOKEN', '').strip()
@@ -145,6 +146,11 @@ def init_db():
           sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')),
           UNIQUE(name,year)
         );
+        CREATE TABLE IF NOT EXISTS journal_pages (
+          id INTEGER PRIMARY KEY, drama_id INTEGER NOT NULL REFERENCES dramas(id) ON DELETE CASCADE,
+          image_file TEXT NOT NULL DEFAULT '', caption TEXT NOT NULL DEFAULT '',
+          page_number INTEGER, uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
         CREATE TABLE IF NOT EXISTS dramas (
           id INTEGER PRIMARY KEY, title TEXT NOT NULL, slug TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
           episode INTEGER NOT NULL DEFAULT 0, color_theme INTEGER NOT NULL DEFAULT 0,
@@ -225,6 +231,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS moments_sort ON moments(drama_id, id DESC);
         CREATE INDEX IF NOT EXISTS progress_activity_sort ON progress_activity(drama_id, id DESC);
         CREATE INDEX IF NOT EXISTS journals_sort ON journals(year DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS journal_pages_drama ON journal_pages(drama_id);
         """)
         # Add the episode column to databases created by earlier tracker versions.
         columns = {row['name'] for row in db.execute('PRAGMA table_info(plot_points)')}
@@ -657,7 +664,35 @@ class Handler(BaseHTTPRequestHandler):
                             item.update({'inherited': True, 'source_id': source['id'], 'source_title': source['title']})
                             result['moments'].append(item)
                 result['progress_activity'] = [rowdict(r) for r in db.execute('SELECT * FROM progress_activity WHERE drama_id=? ORDER BY id DESC', (drama_id,))]
+                result['journal_pages'] = [rowdict(r) for r in db.execute('SELECT * FROM journal_pages WHERE drama_id=? ORDER BY page_number IS NULL, page_number, id', (drama_id,))]
             return self.send_json(result)
+        if path == '/api/journal-pages':
+            with connect() as db:
+                drama_id = dict(parse_qsl(urlparse(self.path).query)).get('drama_id','')
+                if not drama_id.isdecimal(): return self.send_json({'error':'Invalid drama ID.'},400)
+                rows = db.execute('SELECT * FROM journal_pages WHERE drama_id=? ORDER BY page_number IS NULL, page_number, id', (int(drama_id),)).fetchall()
+            return self.send_json([rowdict(r) for r in rows])
+        if path.startswith('/api/journal-pages/'):
+            tail = path[len('/api/journal-pages/'):]
+            if tail.endswith('/image'):
+                try: page_id = int(tail[:-6])
+                except ValueError: return self.send_json({'error':'Not found'},404)
+                with connect() as db:
+                    page = db.execute('SELECT * FROM journal_pages WHERE id=?', (page_id,)).fetchone()
+                    if not page: return self.send_json({'error':'Not found'},404)
+                    filename = page['image_file']
+                    journal_path = JOURNALS_DIR / filename
+                    content_type={'jpg':'image/jpeg','jpeg':'image/jpeg','png':'image/png','webp':'image/webp','gif':'image/gif','heic':'image/heic','heif':'image/heif'}.get(journal_path.suffix.lower().lstrip('.'))
+                    if not content_type or page['image_file']!=filename or journal_path.parent.resolve()!=JOURNALS_DIR.resolve() or not journal_path.is_file():
+                        return self.send_json({'error':'Not found'},404)
+                    data=journal_path.read_bytes()
+                    self.send_response(200);self.send_header('Content-Type',content_type);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','public, max-age=86400');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();return self.wfile.write(data)
+            else:
+                try: page_id = int(tail)
+                except ValueError: return self.send_json({'error':'Not found'},404)
+                with connect() as db:
+                    page = db.execute('SELECT * FROM journal_pages WHERE id=?', (page_id,)).fetchone()
+                return self.send_json(rowdict(page) if page else {'error':'Not found'}, 200 if page else 404)
         if path == '/' or path == '/index.html':
             data = (ROOT / 'tracker.html').read_bytes()
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.send_header('Content-Length',str(len(data))); self.end_headers(); return self.wfile.write(data)
@@ -808,6 +843,32 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute("UPDATE dramas SET poster_file=?,poster_url='',updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(poster_file,did))
                     remove_saved_poster(previous)
                     return self.send_json({'poster_file':poster_file})
+                if kind == 'journal-pages':
+                    content_type=str(data.get('content_type','')).lower().split(';',1)[0].strip()
+                    filename_hint=str(data.get('filename','')).lower()
+                    if content_type not in POSTER_TYPES:
+                        extension_hint=filename_hint.rsplit('.',1)[-1] if '.' in filename_hint else ''
+                        content_type={'jpg':'image/jpeg','jpeg':'image/jpeg','png':'image/png','webp':'image/webp','gif':'image/gif','heic':'image/heic','heif':'image/heif'}.get(extension_hint,'')
+                    extension=POSTER_TYPES.get(content_type)
+                    if not extension: return self.send_json({'error':'Choose a JPEG, PNG, WebP, GIF, HEIC, or HEIF image.'},400)
+                    try: image_bytes=base64.b64decode(data.get('data',''),validate=True)
+                    except (binascii.Error,ValueError,TypeError): return self.send_json({'error':'The journal page image could not be read.'},400)
+                    if not image_bytes or len(image_bytes)>MAX_POSTER_BYTES: return self.send_json({'error':'Journal page images must be 8 MB or smaller.'},400)
+                    heif_brands=(b'heic',b'heix',b'hevc',b'hevx',b'mif1',b'msf1')
+                    signatures={'image/jpeg':image_bytes.startswith(b'\xff\xd8\xff'),'image/png':image_bytes.startswith(b'\x89PNG\r\n\x1a\n'),'image/gif':image_bytes.startswith((b'GIF87a',b'GIF89a')),'image/webp':len(image_bytes)>=12 and image_bytes.startswith(b'RIFF') and image_bytes[8:12]==b'WEBP','image/heic':len(image_bytes)>=12 and image_bytes[4:8]==b'ftyp' and image_bytes[8:12] in heif_brands,'image/heif':len(image_bytes)>=12 and image_bytes[4:8]==b'ftyp' and image_bytes[8:12] in heif_brands}
+                    if not signatures[content_type]: return self.send_json({'error':'The selected file does not match its image type.'},400)
+                    caption=str(data.get('caption','') or '').strip()[:200]
+                    page_number=data.get('page_number')
+                    if page_number not in (None,''):
+                        try: page_number=int(page_number)
+                        except (TypeError,ValueError): return self.send_json({'error':'Page number must be a number.'},400)
+                    JOURNALS_DIR.mkdir(parents=True,exist_ok=True)
+                    stored_name=f'journal_{did}_{secrets.token_hex(10)}.{extension}'
+                    (JOURNALS_DIR/stored_name).write_bytes(image_bytes)
+                    cur = db.execute('INSERT INTO journal_pages(drama_id,image_file,caption,page_number) VALUES(?,?,?,?)',(did,stored_name,caption,page_number))
+                    page_id=cur.lastrowid
+                    db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))
+                    return self.send_json({'id':page_id,'image_file':stored_name,'caption':caption,'page_number':page_number},201)
                 if kind == 'theme':
                     try: theme = int(data.get('color_theme'))
                     except (TypeError, ValueError): return self.send_json({'error':'Invalid color theme.'},400)
@@ -914,10 +975,17 @@ class Handler(BaseHTTPRequestHandler):
                 if poster: remove_saved_poster(poster['poster_file'])
                 return self.send_json({'ok':True})
             if len(parts) == 5:
-                table = {'characters':'characters','plot_points':'plot_points','moments':'moments'}.get(parts[3])
+                table = {'characters':'characters','plot_points':'plot_points','moments':'moments','journal-pages':'journal_pages'}.get(parts[3])
                 try: item_id = int(parts[4])
                 except ValueError: return self.send_json({'error':'Not found'},404)
                 if not table: return self.send_json({'error':'Not found'},404)
+                if table=='journal_pages':
+                    page=db.execute('SELECT image_file FROM journal_pages WHERE id=? AND drama_id=?',(item_id,did)).fetchone()
+                    if not page: return self.send_json({'error':'Not found'},404)
+                    filename=page['image_file']
+                    journal_path=JOURNALS_DIR / filename
+                    if journal_path.name==filename and journal_path.parent.resolve()==JOURNALS_DIR.resolve() and journal_path.is_file():
+                        journal_path.unlink()
                 db.execute(f'DELETE FROM {table} WHERE id=? AND drama_id=?',(item_id,did))
                 db.execute("UPDATE dramas SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?",(did,))
                 return self.send_json({'ok':True})
