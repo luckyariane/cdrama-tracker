@@ -120,3 +120,5 @@ body.dark-mode{--paper:#17151b;--card:#211e26;--ink:#eeeaf2;--muted:#aca5b4;--li
 .actor-page-head .actor-english-name{font:700 28px "DM Sans",sans-serif;color:var(--green);letter-spacing:-.8px;margin:9px 0 0}.actor-page-head h1{margin:3px 0 9px}
 
 .cast-photo-field{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}.cast-photo-field[hidden]{display:none}.cast-photo-size{width:auto;padding:5px 8px}
+
+.annual-stats.overall-stats{grid-template-columns:repeat(6,minmax(0,1fr))}@media(max-width:1100px){.annual-stats.overall-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.annual-stats.overall-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}

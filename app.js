@@ -54,7 +54,7 @@ const momentMark = m => m.inherited?`<a class="rewatch-mark rewatch-source" href
 const journalOptions = (journals,selected) => `<option value=""${selected==null||selected===''?' selected':''}>None</option>${journals.map(j=>`<option value="${j.id}" ${Number(j.id)===Number(selected)?'selected':''}>${esc(j.label)}</option>`).join('')}`;
 const journalChip = j => j?`<span class="journal-chip" title="${esc(j.label)} journal"><i style="background:${esc(j.color)}"></i>${esc(j.year)}</span>`:'';
 const mainTabs = active => `<nav class="show-tabs main-tabs"><a href="/#home/shows" class="${active==='shows'?'active':''}">Shows</a><a href="/#home/summary" class="${active==='summary'?'active':''}">Summary</a><a href="/#home/management" class="${active==='management'?'active':''}">Management</a></nav>`;
-const summaryTabs = active => `<nav class="show-tabs section-tabs"><a href="#home/summary/annual" class="${active==='annual'?'active':''}">Annual summary</a><a href="#home/summary/journal" class="${active==='journal'?'active':''}">Journal summary</a></nav>`;
+const summaryTabs = active => `<nav class="show-tabs section-tabs"><a href="#home/summary/overall" class="${active==='overall'?'active':''}">Overall summary</a><a href="#home/summary/annual" class="${active==='annual'?'active':''}">Annual summary</a><a href="#home/summary/journal" class="${active==='journal'?'active':''}">Journal summary</a></nav>`;
 const managementTabs = active => `<nav class="show-tabs section-tabs"><a href="#home/management/validate" class="${active==='validate'?'active':''}">Validate moments</a><a href="#home/management/actors" class="${active==='actors'?'active':''}">Actor management</a></nav>`;
 async function api(path, options={}) {
   const method=String(options.method||'GET').toUpperCase();
@@ -258,6 +258,38 @@ function statPanel(title,body,index,extra=''){
 function showCount(shows,value=shows.length){
   return shows.length?`<strong class="annual-count"><span class="count-overlay">${shows.map(d=>esc(d.title)).join('<br>')}</span>${value}</strong>`:`<strong>${value}</strong>`;
 }
+async function overall(){
+  app.classList.remove('detail-view');
+  const [dramas,journals]=await Promise.all([api('/dramas'),api('/journals')]);
+  const completed=dramas.filter(d=>d.show_score!=null),dropped=dramas.filter(d=>d.show_score==null&&d.dropped);
+  const rankedCompleted=completed.filter(d=>!d.rewatch_of);
+  const nonCdramas=completed.filter(d=>genresOf(d).includes('Non-CDrama')),cdramas=completed.filter(d=>!genresOf(d).includes('Non-CDrama'));
+  const rewatchShows=completed.filter(d=>d.rewatch),rewatchCount=rewatchShows.length,groupShows=completed.filter(d=>d.group_watch),groupWatchCount=groupShows.length;
+  const genreShows=new Map(),yearShows=new Map();
+  for(const d of completed) for(const genre of genresOf(d)){const list=genreShows.get(genre)||[];list.push(d);genreShows.set(genre,list);}
+  for(const d of completed){const year=yearOf(d)||'Undated';const list=yearShows.get(year)||[];list.push(d);yearShows.set(year,list);}
+  const genreRows=[...genreShows.entries()].sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0]));
+  const yearRows=[...yearShows.entries()].sort((a,b)=>a[0]==='Undated'?1:b[0]==='Undated'?-1:String(b[0]).localeCompare(String(a[0])));
+  const photos=completed.flatMap(d=>(d.cast||[]).filter(c=>c.in_journal));
+  const bigPhotos=photos.filter(c=>c.photo_size==='big').length,smallPhotos=photos.filter(c=>c.photo_size==='small').length;
+  const {actors,actresses,extraActors,extraActresses}=rankedCast(rankedCompleted);
+  const topRated=rankedCompleted.filter(d=>Number(d.show_score)>=9).sort((a,b)=>Number(b.show_score)-Number(a.show_score)||byFinish(a,b));
+  const bestByGenre=new Map();
+  for(const d of rankedCompleted){
+    if(genresOf(d).includes('Non-CDrama'))continue;
+    const score=Number(d.show_score);
+    for(const genre of genresOf(d)){
+      const current=bestByGenre.get(genre);
+      if(!current||score>current.score)bestByGenre.set(genre,{score,shows:[d]});
+      else if(score===current.score)current.shows.push(d);
+    }
+  }
+  const genreBest=[...bestByGenre.entries()].map(([genre,entry])=>({genre,score:entry.score,shows:entry.shows.sort(byFinish)})).sort((a,b)=>b.score-a.score||a.genre.localeCompare(b.genre));
+  const showLine=(d,extra='')=>`<div class="annual-show"><a href="${showPath(d,'summary')}">${esc(d.title)}</a><span>${formatShowScore(d.show_score)}${extra?` · ${extra}`:''}</span></div>`;
+  const stat=(value,label,index,shows=[])=>{const t=themes[index%themes.length];return `<div class="annual-stat" style="--accent:${t.accent};--theme-soft:${t.soft};--theme-ink:${t.ink}"><div class="card-accent"></div>${showCount(shows,value)}<span>${label}</span></div>`;};
+  const journalRows=journals.map(j=>`<div class="annual-row"><span>${journalChip(j)}</span>${showCount(completed.filter(d=>d.journal_id===j.id))}</div>`).join('')+`<div class="annual-row"><span>None</span>${showCount(completed.filter(d=>d.journal_id==null))}</div>`;
+  app.innerHTML=mainTabs('summary')+summaryTabs('overall')+`<section class="annual-head"><div><div class="eyebrow">YOUR COMPLETE WATCHLIST</div><h1>Overall summary</h1><p>Shows finished or dropped across all years.</p></div></section><div class="annual-stats overall-stats">${stat(completed.length,'completed shows',4,completed)}${stat(dropped.length,'dropped shows',5,dropped)}${stat(cdramas.length,'Cdramas',6,cdramas)}${stat(nonCdramas.length,'Non-Cdramas',7,nonCdramas)}${stat(rewatchCount,'rewatched shows',7,rewatchShows)}${stat(groupWatchCount,'group watches',1,groupShows)}</div><div class="annual-grid">${statPanel('Shows by genre',genreRows.length?`<div class="annual-rows">${genreRows.map(([genre,shows])=>`<div class="annual-row"><span>${esc(genre)}</span>${showCount(shows)}</div>`).join('')}</div>`:'<div class="empty">No completed shows yet.</div>',0)}${statPanel('Top 5 actors',castRankRows(actors,extraActors,true)||'<div class="empty">Mark male cast names to see this list.</div>',1)}${statPanel('Top 5 actresses',castRankRows(actresses,extraActresses,true)||'<div class="empty">Mark female cast names to see this list.</div>',2)}${statPanel('Shows by watch year',yearRows.length?`<div class="annual-rows">${yearRows.map(([year,shows])=>`<div class="annual-row"><span>${esc(year)}</span>${showCount(shows)}</div>`).join('')}</div>`:'<div class="empty">No completed shows yet.</div>',4)}${statPanel('Top rated shows by genre',genreBest.length?`<div class="annual-best">${genreBest.map(entry=>`<div class="annual-best-genre"><div class="annual-best-head"><b>${esc(entry.genre)}</b><span>${entry.score.toFixed(1)}</span></div>${entry.shows.map(d=>`<div class="annual-show"><a href="${showPath(d,'summary')}">${esc(d.title)}</a></div>`).join('')}</div>`).join('')}</div>`:'<div class="empty">Rate a show to see the best in each genre.</div>',3)}${statPanel('Journal photos',`<div class="annual-rows"><div class="annual-row"><span>Total photos</span><strong>${photos.length}</strong></div><div class="annual-row"><span>Big photos</span><strong>${bigPhotos}</strong></div><div class="annual-row"><span>Small photos</span><strong>${smallPhotos}</strong></div></div>`,7)}${statPanel('Top rated shows · 9+',topRated.length?`<div class="annual-shows">${topRated.map(d=>showLine(d,`ended ${esc(finishKey(d))}`)).join('')}</div>`:'<div class="empty">No shows rated 9 or higher.</div>',6,'annual-wide')}${statPanel('Completed shows by journal',`<div class="annual-rows">${journalRows}</div>`,5)}</div>`;
+}
 async function annual(year){
   app.classList.remove('detail-view');
   const dramas=await api('/dramas');
@@ -453,7 +485,7 @@ async function detail(id,requestedView,providedData=null){
   document.querySelectorAll('[data-move-character]').forEach(b=>b.onclick=async()=>{try{await api(`/dramas/${id}/characters/${b.dataset.moveCharacter}/move`,{method:'POST',body:JSON.stringify({direction:b.dataset.direction})});render()}catch(err){showToast(err.message)}});
 }
 async function render(){
-  const hash=location.hash,pathMatch=location.pathname.match(/^\/([^/]+)(?:\/(tracking|summary))?\/?$/),match=hash.match(/^#drama\/(\d+)(?:\/(tracking|summary))?$/),editorMatch=hash.match(/^#show-editor\/(new|edit)(?:\/(\d+))?(?:\?return=([^&]+))?$/),rateMatch=hash.match(/^#show-rate\/(\d+)$/),actorMatch=hash.match(/^#actor\/(\d+)$/),summaryAnnual=hash.match(/^#home\/summary\/annual(?:\/(\d{4}))?$/),summaryJournal=hash.match(/^#home\/summary\/journal(?:\/(\d+|none))?$/),managementActor=hash==='#home/management/actors',managementValidate=hash==='#home/management/validate',legacyAnnual=hash.match(/^#annual(?:\/(\d{4}))?$/),legacyJournal=hash.match(/^#journal(?:\/(\d+|none))?$/),libraryMatch=hash.match(/^#library\/(completed|dropped)$/);
+  const hash=location.hash,pathMatch=location.pathname.match(/^\/([^/]+)(?:\/(tracking|summary))?\/?$/),match=hash.match(/^#drama\/(\d+)(?:\/(tracking|summary))?$/),editorMatch=hash.match(/^#show-editor\/(new|edit)(?:\/(\d+))?(?:\?return=([^&]+))?$/),rateMatch=hash.match(/^#show-rate\/(\d+)$/),actorMatch=hash.match(/^#actor\/(\d+)$/),summaryAnnual=hash.match(/^#home\/summary\/annual(?:\/(\d{4}))?$/),summaryJournal=hash.match(/^#home\/summary\/journal(?:\/(\d+|none))?$/),summaryOverall=hash==='#home/summary/overall',managementActor=hash==='#home/management/actors',managementValidate=hash==='#home/management/validate',legacyAnnual=hash.match(/^#annual(?:\/(\d{4}))?$/),legacyJournal=hash.match(/^#journal(?:\/(\d+|none))?$/),libraryMatch=hash.match(/^#library\/(completed|dropped)$/);
   try{
     if(match)await detail(match[1],match[2]);
     else if(actorMatch)await actorPage(actorMatch[1]);
@@ -461,6 +493,7 @@ async function render(){
     else if(rateMatch)await rateShowPage(rateMatch[1]);
     else if(hash==='#home/shows'||hash==='#home/tracking')await home();
     else if(hash==='#home/summary'||summaryAnnual)await annual(summaryAnnual?.[1]);
+    else if(summaryOverall)await overall();
     else if(summaryJournal)await journalStats(summaryJournal[1]);
     else if(hash==='#home/management'||managementValidate||hash==='#validate')await validationPage();
     else if(managementActor||hash==='#actors')await actorManagerPage();
